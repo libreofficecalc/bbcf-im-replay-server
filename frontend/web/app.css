@@ -197,8 +197,9 @@ input::placeholder { color: var(--faint); }
 .rep .vs { align-self: center; justify-self: center; color: var(--faint); background: var(--bg); border-radius: 99px; padding: 6px 9px; font-size: .9em; }
 .rep .date { width: 150px; display: flex; flex-direction: column; justify-content: center; margin-left: auto; }
 .rep .date .t { color: var(--faint); }
-.rep .acts { width: 330px; display: flex; align-items: center; gap: 8px; padding-left: 6px; }
-.rep .acts .btn { height: 41px; }
+.rep .acts { width: 140px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 18px 0 6px; }
+.btn.ib { width: 44px; height: 44px; padding: 0; border-radius: 10px; }
+
 .footbar { display: flex; align-items: center; gap: 28px; margin-top: 10px; color: var(--faint); flex-wrap: wrap; }
 .pager { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 .pager input { width: 6em; height: 34px; text-align: center; }

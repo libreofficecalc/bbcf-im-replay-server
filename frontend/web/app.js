@@ -279,6 +279,12 @@ function bindRankPick(id, onPick) {
 // ---------------------------------------------------------------------------------------------
 // Opening a replay in the game: the mod registers bbcfim:// for the Windows user; the browser
 // asks to open BlazBlue Centralfiction; the mod downloads the replay and plays it.
+// The first mod version with replay links (bbcfim://): put the release's number here when it ships.
+const WATCH_NEEDS = "a version newer than v8.9.3";
+const WATCH_TIP = `Watch in BlazBlue\nOpens the game (Steam starts it if it is closed) and tells the BBCF Improvement Mod to download this replay and play it in the replay theater. Your browser asks first.\n\nNeeds the BBCF Improvement Mod installed, ${WATCH_NEEDS}.`;
+const SAVE_TIP = "Download the replay file\nPut it in the game's Save/Replay folder to watch it without the mod's replay links.";
+const EYE = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 5C6.5 5 2.4 8.6 1 12c1.4 3.4 5.5 7 11 7s9.6-3.6 11-7c-1.4-3.4-5.5-7-11-7zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>';
+const DOWNLOAD = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>';
 const playUrl = f => "bbcfim://replay/" + encodeURIComponent(f);
 const downloadUrl = f => "/download/" + encodeURIComponent(f);
 function watchModal(f, label) {
@@ -913,8 +919,8 @@ function replayRow(r) {
     <div class="match">${sideHtml(r, 1)}<span class="vs">VS</span>${sideHtml(r, 2)}</div>
     <div class="date"${tipAttr(w.tip)}><span>${esc(w.d)}</span><span class="t">${esc(w.t)}</span></div>
     <div class="acts">
-      <button class="btn primary" style="width:128px" data-watch="${esc(r.filename)}" data-label="${esc(label)}">Watch</button>
-      <a class="btn" style="width:100px" href="${downloadUrl(r.filename)}" download${tipAttr("Download the replay file")}>Save</a>
+      <a class="btn primary ib" href="${playUrl(r.filename)}" aria-label="Watch in BlazBlue: ${esc(label)}"${tipAttr(WATCH_TIP)}>${EYE}</a>
+      <a class="btn ib" href="${downloadUrl(r.filename)}" download aria-label="Download the replay file"${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a>
     </div></div>`;
 }
 
