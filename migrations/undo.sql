@@ -18,3 +18,8 @@ ALTER TABLE replay_metadata
   ADD KEY IF NOT EXISTS idx_p1_toon_sort (p1_toon, upload_datetime_, datetime_),
   ADD KEY IF NOT EXISTS idx_p2_toon_sort (p2_toon, upload_datetime_, datetime_),
   ALGORITHM=INPLACE, LOCK=NONE;
+
+-- 006 (match times in UTC): every match time back to the recorder's clock, then the columns go.
+UPDATE replay_metadata SET datetime_ = datetime_recorder WHERE datetime_recorder IS NOT NULL;
+DROP TABLE IF EXISTS recorder_tz;
+ALTER TABLE replay_metadata DROP COLUMN IF EXISTS datetime_recorder, DROP COLUMN IF EXISTS recorder_tz;
