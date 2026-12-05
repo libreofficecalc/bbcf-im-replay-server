@@ -74,18 +74,21 @@ function steamApply(root) {
   });
   root.querySelectorAll("[data-sname]").forEach(el => {
     const p = steamKnown.get(el.dataset.sname), kept = el.dataset.stored || "";
-    if (!p || !p.name) return;
-    const cut = kept.endsWith("...") ? kept.slice(0, -3) : null;
-    if (cut !== null && p.name.startsWith(cut)) {
-      el.textContent = p.name;
+    if (!p || !p.name || !kept.endsWith("...")) return;
+    const cut = kept.slice(0, -3);
+    // the current Steam name first, then their past names (Steam keeps the last 10)
+    const full = [p.name, ...(p.aliases || [])].find(n => n.startsWith(cut));
+    if (full) {
+      p.name_ = full;
+      el.textContent = full;
       // the same name in tooltips and menus around it (a row, a header)
       const scope = el.closest(".prow, .rep, .phead, .lrow") || root;
       [scope, ...scope.querySelectorAll("[data-tip]")].forEach(t => {
-        if (t.dataset.tip && t.dataset.tip.includes(kept)) t.dataset.tip = t.dataset.tip.split(kept).join(p.name);
+        if (t.dataset.tip && t.dataset.tip.includes(kept)) t.dataset.tip = t.dataset.tip.split(kept).join(full);
       });
-      if (scope.dataset.name === kept) scope.dataset.name = p.name;
+      if (scope.dataset.name === kept) scope.dataset.name = full;
       [scope, ...scope.querySelectorAll("[data-label]")].forEach(t => {
-        if (t.dataset.label && t.dataset.label.includes(kept)) t.dataset.label = t.dataset.label.split(kept).join(p.name);
+        if (t.dataset.label && t.dataset.label.includes(kept)) t.dataset.label = t.dataset.label.split(kept).join(full);
       });
     }
   });
@@ -281,7 +284,7 @@ function bindRankPick(id, onPick) {
 // asks to open BlazBlue Centralfiction; the mod downloads the replay and plays it.
 // The first mod version with replay links (bbcfim://): put the release's number here when it ships.
 const WATCH_NEEDS = "a version newer than v8.9.3";
-const WATCH_TIP = `Watch in BlazBlue\nOpens the game (Steam starts it if it is closed) and tells the BBCF Improvement Mod to download this replay and play it in the replay theater. Your browser asks first.\n\nNeeds the BBCF Improvement Mod installed, ${WATCH_NEEDS}.`;
+const WATCH_TIP = `Watch in-game\nOpens the game (Steam starts it if it is closed) and tells the BBCF Improvement Mod to download this replay and play it in the replay theater. Your browser asks first.\n\nNeeds the BBCF Improvement Mod installed, ${WATCH_NEEDS}.`;
 const SAVE_TIP = "Download the replay file\nPut it in the game's Save/Replay folder to watch it without the mod's replay links.";
 const EYE = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 5C6.5 5 2.4 8.6 1 12c1.4 3.4 5.5 7 11 7s9.6-3.6 11-7c-1.4-3.4-5.5-7-11-7zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>';
 const DOWNLOAD = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>';
@@ -624,7 +627,7 @@ function playerRow(pl, pos, tpl) {
     ${avatar(pl.name, 2.4, pl.steamid64)}
     <span style="min-width:0;padding-left:12px"${others.length ? tipAttr(pl.name + "\n\nAlso played as:\n  " + others.join("\n  ")) : ""}>
       <span style="display:block;font-size:1.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${pname(pl.name, pl.steamid64)}</span>
-      ${others.length ? `<span class="faint" style="display:block;font-size:.82em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">aka ${esc(others.join(", "))}</span>` : ""}</span>
+      ${others.length ? `<span class="faint" style="display:block;font-size:.82em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">aka ${others.map(n => pname(n, pl.steamid64)).join(", ")}</span>` : ""}</span>
     <span style="display:flex;align-items:center;gap:3px;overflow:hidden"${tipAttr(charTip)}>${chars.slice(0, maxIcons).map(c => icon(c[0], "ic155")).join("")}${chars.length > maxIcons ? `<span class="faint" style="margin-left:4px">+${chars.length - maxIcons}</span>` : ""}</span>
     <span>${rankBadge(pl.max_level)}</span>
     <span class="rate" style="padding-right:1em">${rateBar(rate)}<span style="color:${rateColour(rate)};width:3em">${Percent(rate)}</span></span>
@@ -649,7 +652,7 @@ async function pagePlayer(id, p) {
       ${avatar(pl.name, 5.5, id)}
       <div class="mid">
         <div class="nm">${pname(pl.name, id)}</div>
-        ${others.length ? `<div class="faint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"${tipAttr("Also played as:\n" + others.join("\n"))}>Also played as ${esc(others.join(", "))}</div>` : ""}
+        ${others.length ? `<div class="faint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"${tipAttr("Also played as:\n" + others.join("\n"))}>Also played as ${others.map(n => pname(n, id)).join(", ")}</div>` : ""}
         <div class="meta">
           <span${tipAttr("The highest rank they reached, on any character")}>${best && best.max_level ? rankBadge(best.max_level, 1) : '<span class="rank none">Unranked</span>'}</span>
           ${best && best.max_level ? `<span class="faint">on ${esc(charName(best.character))}</span>` : ""}
@@ -919,7 +922,7 @@ function replayRow(r) {
     <div class="match">${sideHtml(r, 1)}<span class="vs">VS</span>${sideHtml(r, 2)}</div>
     <div class="date"${tipAttr(w.tip)}><span>${esc(w.d)}</span><span class="t">${esc(w.t)}</span></div>
     <div class="acts">
-      <a class="btn primary ib" href="${playUrl(r.filename)}" aria-label="Watch in BlazBlue: ${esc(label)}"${tipAttr(WATCH_TIP)}>${EYE}</a>
+      <a class="btn primary ib" href="${playUrl(r.filename)}" aria-label="Watch in-game: ${esc(label)}"${tipAttr(WATCH_TIP)}>${EYE}</a>
       <a class="btn ib" href="${downloadUrl(r.filename)}" download aria-label="Download the replay file"${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a>
     </div></div>`;
 }
