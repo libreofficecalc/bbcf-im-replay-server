@@ -35,6 +35,9 @@ app.register_blueprint(web)
 limiter.exempt(web)   # the website's own files (36 portraits, CSS, JS): only its /api/v2 calls count
 from stats import stats
 app.register_blueprint(stats)
+from steam_profiles import steam
+app.register_blueprint(steam)
+limiter.limit("120 per minute")(steam)   # a page asks for its players' names and avatars, then the ones still pending
 
 
 

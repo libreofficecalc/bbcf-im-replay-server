@@ -33,19 +33,33 @@ button, input, select { font: inherit; color: inherit; }
 .good { color: var(--good); }
 .bad { color: var(--bad); }
 
-/* ---- window frame: logo, title, tabs ---- */
-.page { max-width: 1500px; margin: 0 auto; padding: 18px 28px 0; }
-.head { display: flex; align-items: center; gap: 18px; }
-.head .logo { height: 64px; width: auto; display: block; }
-.head h1 { font-size: 1.7em; font-weight: 600; margin: 0; }
-.head .right { margin-left: auto; display: flex; gap: 12px; align-items: center; }
-.tabs { display: flex; gap: 28px; margin-top: 10px; border-bottom: 1px solid var(--line); }
-.tabs a { position: relative; padding: 6px 0 9px; font-size: 1.15em; color: var(--faint); }
+/* ---- top bar: logo, title, links, tabs ---- */
+.page { max-width: 1500px; margin: 0 auto; padding: 0 28px; }
+.topbar { background: linear-gradient(180deg, rgba(69, 143, 245, .10), rgba(14, 17, 22, 0) 85%), var(--bg); border-bottom: 1px solid var(--line); }
+.head { display: flex; align-items: center; gap: 18px; padding-top: 14px; padding-bottom: 6px; }
+.brand { display: flex; align-items: center; gap: 18px; color: var(--text); }
+.brand:hover { color: var(--text); }
+.brand .logo { height: 96px; width: auto; display: block; filter: drop-shadow(0 4px 18px rgba(69, 143, 245, .35)); }
+.titles { display: flex; flex-direction: column; line-height: 1.05; }
+.title { font-size: 2.1em; font-weight: 800; font-style: italic; letter-spacing: -.01em;
+  background: linear-gradient(100deg, #ffffff 0%, #cfe2ff 45%, var(--accent-hover) 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  text-shadow: 0 0 1px rgba(69, 143, 245, .15); }
+.subtitle { margin-top: 6px; font-size: .95em; font-weight: 600; letter-spacing: .32em; text-transform: uppercase; color: var(--accent-hover); }
+.head .right { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.icons { display: flex; gap: 8px; align-items: center; }
+.ibtn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--field); border: 1px solid var(--line); color: var(--soft); }
+.ibtn:hover { background: var(--field-hover); color: var(--text); border-color: var(--accent); }
+.ibtn svg { width: 20px; height: 20px; fill: currentColor; }
+.btn.dl { height: 40px; border-radius: 20px; padding: 0 18px; }
+.btn.dl svg { width: 16px; height: 16px; fill: currentColor; }
+.credits { color: var(--faint); font-size: .82em; }
+.tabs { display: flex; gap: 28px; }
+.tabs a { position: relative; padding: 8px 0 10px; font-size: 1.15em; color: var(--faint); }
 .tabs a:hover { color: var(--soft); }
 .tabs a.on { color: var(--text); }
-.tabs a.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 3px; border-radius: 2px; background: var(--accent); }
-.notice { margin: 10px 0 0; padding: 8px 14px; border-radius: 10px; background: rgba(255, 199, 61, .10); border: 1px solid rgba(255, 199, 61, .35); color: var(--gold); font-size: .9em; }
-.view { padding: 14px 0 24px; min-height: 60vh; }
+.tabs a.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; border-radius: 2px; background: var(--accent); }
+.notice { margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; background: rgba(255, 199, 61, .10); border: 1px solid rgba(255, 199, 61, .35); color: var(--gold); font-size: .9em; }
+.view { padding: 16px 0 28px; min-height: 60vh; }
 
 /* ---- controls (DbTheme Scope: frame rounding 6, padding 12x8, 1px line border) ---- */
 input[type=text], input[type=search], input[type=number], select, .pick {
@@ -120,7 +134,8 @@ input::placeholder { color: var(--faint); }
 .scroll::-webkit-scrollbar-thumb { background: var(--field-hover); border-radius: 8px; border: 3px solid var(--panel); }
 
 /* column titles (ColumnTitle: x0.8, faint; sorted = accentHover with a triangle) */
-.cols { display: grid; align-items: end; font-size: .8em; color: var(--faint); margin: 6px 0 4px; letter-spacing: .02em; }
+.cols { display: grid; align-items: end; color: var(--faint); margin: 6px 0 4px; letter-spacing: .02em; }
+.cols span { font-size: .8em; }
 .cols span { white-space: nowrap; user-select: none; }
 .cols .sort { cursor: pointer; }
 .cols .sort:hover { color: var(--soft); }
@@ -192,6 +207,7 @@ input::placeholder { color: var(--faint); }
 .back { margin-bottom: 4px; }
 .phead { display: flex; gap: 1em; align-items: center; margin: 6px 0; }
 .avatar { flex: none; border-radius: 20%; background: var(--field); display: grid; place-items: center; color: var(--soft); font-weight: 600; overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .phead .mid { flex: 1; min-width: 0; }
 .phead .nm { font-size: 1.9em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .phead .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
@@ -227,19 +243,14 @@ input::placeholder { color: var(--faint); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .menu .t { color: var(--faint); padding: 4px 12px; }
 
-/* footer */
-.foot { border-top: 1px solid var(--line); margin-top: 18px; padding: 16px 0 26px; display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: center; color: var(--faint); font-size: .92em; }
-.foot .links { display: flex; gap: 8px; flex-wrap: wrap; }
-.foot .links a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--field); color: var(--text); }
-.foot .links a:hover { background: var(--field-hover); }
-.foot .links svg { width: 15px; height: 15px; fill: currentColor; }
-.foot .credits { margin-left: auto; }
-
 @media (max-width: 1000px) {
   .page { padding: 12px 16px 0; }
   .grid4 { grid-template-columns: repeat(2, 1fr); }
   .grid2 { grid-template-columns: 1fr !important; }
-  .head .logo { height: 44px; }
+  .brand .logo { height: 56px; }
+  .title { font-size: 1.4em; }
+  .head { flex-wrap: wrap; }
+  .head .right { margin-left: 0; align-items: flex-start; }
   .rep { height: auto; flex-wrap: wrap; padding-bottom: 8px; }
   .rep .match { flex-basis: 100%; }
   .rep .side img { width: 64px; height: 64px; }

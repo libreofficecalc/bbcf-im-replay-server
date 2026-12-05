@@ -57,7 +57,46 @@ function rankBadge(r, scale) {
   return `<span class="rank" style="color:rgb(${R},${G},${B});background:rgba(${R},${G},${B},.16);border-color:rgba(${R},${G},${B},.55)${scale ? ";font-size:" + scale + "em" : ""}">${esc(rankName(r))}</span>`;
 }
 const rateBar = rate => `<span class="rbar"><i style="width:${Math.max(0, Math.min(100, 100 * rate))}%;background:${rateColour(rate)}"></i><b></b></span>`;
-const avatar = (name, size) => `<span class="avatar" style="width:${size}em;height:${size}em"><span style="font-size:${(size * 0.42).toFixed(2)}em">${esc((name || "?").trim().charAt(0).toUpperCase() || "?")}</span></span>`;
+const avatar = (name, size, steam) => `<span class="avatar"${steam && steam !== "0" ? ` data-steam="${esc(steam)}" data-big="${size > 4 ? 1 : 0}"` : ""} style="width:${size}em;height:${size}em"><span style="font-size:${(size * 0.42).toFixed(2)}em">${esc((name || "?").trim().charAt(0).toUpperCase() || "?")}</span></span>`;
+// a player's name as stored (cut at 18 letters by the game): filled in with the Steam name later
+const pname = (name, steam) => steam && steam !== "0" ? `<span data-sname="${esc(steam)}" data-stored="${esc(name)}">${esc(name)}</span>` : esc(name);
+
+// ---------------------------------------------------------------------------------------------
+// Steam names and avatars (/api/v2/steam): the replay keeps 18 letters of a name and no avatar.
+// A name the game cut ("...") becomes the Steam name when that starts with what was kept (the
+// mod's rule); avatars from Steam's image server.
+const steamKnown = new Map();
+const AVATAR = (h, big) => `https://avatars.steamstatic.com/${h}${big ? "_full" : "_medium"}.jpg`;
+function steamApply(root) {
+  root.querySelectorAll("[data-steam]").forEach(el => {
+    const p = steamKnown.get(el.dataset.steam);
+    if (p && p.avatar && !el.querySelector("img")) el.innerHTML = `<img src="${AVATAR(p.avatar, el.dataset.big === "1")}" alt="" loading="lazy">`;
+  });
+  root.querySelectorAll("[data-sname]").forEach(el => {
+    const p = steamKnown.get(el.dataset.sname), kept = el.dataset.stored || "";
+    if (!p || !p.name) return;
+    const cut = kept.endsWith("...") ? kept.slice(0, -3) : null;
+    if (cut !== null && p.name.startsWith(cut)) el.textContent = p.name;
+  });
+}
+async function steamFill(root, tries = 0) {
+  if (!root) return;
+  const ids = [...new Set([...root.querySelectorAll("[data-steam],[data-sname]")].map(e => e.dataset.steam || e.dataset.sname))]
+    .filter(id => /^7656\d{13}$/.test(id) && !steamKnown.has(id));
+  let pending = [];
+  for (let i = 0; i < ids.length; i += 60) {
+    try {
+      const r = await fetch("/api/v2/steam?ids=" + ids.slice(i, i + 60).join(","));
+      if (!r.ok) break;
+      const d = await r.json();
+      for (const [id, p] of Object.entries(d.profiles || {})) steamKnown.set(id, p);
+      for (const id of ids.slice(i, i + 60)) if (!(d.pending || []).includes(id) && !steamKnown.has(id)) steamKnown.set(id, null);
+      pending = pending.concat(d.pending || []);
+    } catch (e) { break; }
+  }
+  steamApply(root);
+  if (pending.length && tries < 8 && root.isConnected) setTimeout(() => steamFill(root, tries + 1), 1500);
+}
 const tipAttr = t => t ? ` data-tip="${esc(t)}"` : "";
 
 // ---------------------------------------------------------------------------------------------
@@ -307,7 +346,8 @@ async function pageOverview() {
     <div class="grid2" style="grid-template-columns:40fr 60fr;height:max(14em, 30vh)">
       <div class="card" id="ranksCard"></div>
       <div class="card" id="actCard"></div>
-    </div>`;
+    </div>
+    <div class="notice">IMPORTANT: Replays from 2026-02-09 to 2026-05-23 are gone due to the previous VPS provider (Hostslick) abruptly stopping services and not responding to tickets, forcing us to change providers.</div>`;
   drawCharacters(o);
   drawMatchups(o);
   drawRanks(o);
@@ -536,6 +576,7 @@ async function pagePlayers(p) {
         $("#prows").innerHTML = d.total ? "" : `<div class="centre">${steam ? "That account has no replays on the database." : "No player matches these filters."}</div>`;
       }
       $("#prows").insertAdjacentHTML("beforeend", d.players.map((pl, i) => playerRow(pl, shown + i, tpl)).join(""));
+      steamFill($("#prows"));
       shown += d.players.length;
       $("#pmore").innerHTML = shown < d.total ? '<button class="btn" style="width:100%" id="pm">Show more</button>' : "";
       if (shown < d.total) $("#pm").onclick = () => more(false);
@@ -563,9 +604,9 @@ function playerRow(pl, pos, tpl) {
   const rowTip = `${pl.name}\nRecord: ${Num(pl.wins)} - ${Num(pl.games - pl.wins)} (${Percent(rate)})\n\nClick: their profile\nRight-click: replays, Steam`;
   return `<div class="prow" data-id="${esc(pl.steamid64)}" data-name="${esc(pl.name)}" style="grid-template-columns:${tpl}"${tipAttr(rowTip)}>
     <span class="faint" style="padding-left:12px">${pos + 1}</span>
-    ${avatar(pl.name, 2.4)}
+    ${avatar(pl.name, 2.4, pl.steamid64)}
     <span style="min-width:0;padding-left:12px"${others.length ? tipAttr(pl.name + "\n\nAlso played as:\n  " + others.join("\n  ")) : ""}>
-      <span style="display:block;font-size:1.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(pl.name)}</span>
+      <span style="display:block;font-size:1.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${pname(pl.name, pl.steamid64)}</span>
       ${others.length ? `<span class="faint" style="display:block;font-size:.82em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">aka ${esc(others.join(", "))}</span>` : ""}</span>
     <span style="display:flex;align-items:center;gap:3px;overflow:hidden"${tipAttr(charTip)}>${chars.slice(0, maxIcons).map(c => icon(c[0], "ic155")).join("")}${chars.length > maxIcons ? `<span class="faint" style="margin-left:4px">+${chars.length - maxIcons}</span>` : ""}</span>
     <span>${rankBadge(pl.max_level)}</span>
@@ -588,9 +629,9 @@ async function pagePlayer(id, p) {
   view().innerHTML = `
     <button class="chip back" id="pback">&lt; Back</button>
     <div class="phead" id="phead">
-      ${avatar(pl.name, 5.5)}
+      ${avatar(pl.name, 5.5, id)}
       <div class="mid">
-        <div class="nm">${esc(pl.name)}</div>
+        <div class="nm">${pname(pl.name, id)}</div>
         ${others.length ? `<div class="faint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"${tipAttr("Also played as:\n" + others.join("\n"))}>Also played as ${esc(others.join(", "))}</div>` : ""}
         <div class="meta">
           <span${tipAttr("The highest rank they reached, on any character")}>${best && best.max_level ? rankBadge(best.max_level, 1) : '<span class="rank none">Unranked</span>'}</span>
@@ -614,6 +655,7 @@ async function pagePlayer(id, p) {
     <div class="grid2" style="grid-template-columns:1fr 1fr;height:max(24em, calc(100vh - 380px))">
       <div class="card" id="pmu"></div><div class="card" id="prank"></div>
     </div>`;
+  steamFill($("#phead"));
   $("#pback").onclick = () => history.length > 1 ? history.back() : go("/players");
   $("#copyid").onclick = () => navigator.clipboard && navigator.clipboard.writeText(id);
   $("#phead").addEventListener("contextmenu", e => { e.preventDefault(); openMenu(e.clientX, e.clientY, playerMenu(id, pl.name, false)); });
@@ -805,6 +847,7 @@ async function pageReplays(p) {
     const d = await api("/api/v2/replays" + qs(q));
     const reps = d.replays || [];
     $("#rrows").innerHTML = reps.length ? reps.map(replayRow).join("") : '<div class="centre">No replay matches these filters.</div>';
+    steamFill($("#rrows"));
     const total = d.count || 0, capped = d.count_capped;
     const pages = Math.max(1, Math.ceil(Math.min(total, 10000) / LIMIT));
     $("#rcount").textContent = reps.length ? `Replays ${Num(f.page * LIMIT + 1)}-${Num(f.page * LIMIT + reps.length)} of ${capped ? "10,000+" : Num(total)}` : "No replays found";
@@ -845,7 +888,7 @@ function sideHtml(r, s) {
   let lv = r["p" + s + "_level"];
   if (!lv && r["p" + (3 - s) + "_level"]) lv = 1;
   const won = String(r.winner) === String(s - 1);
-  const nm = id === "0" || !name ? `<span class="nm">${esc(name || "Offline player")}</span>` : `<a class="nm" href="#/player/${esc(id)}"${tipAttr("Click: their profile")}>${esc(name)}</a>`;
+  const nm = id === "0" || !name ? `<span class="nm">${esc(name || "Offline player")}</span>` : `<a class="nm" href="#/player/${esc(id)}"${tipAttr("Click: their profile")}>${pname(name, id)}</a>`;
   const sub = `${esc(charName(c))}${lv ? `  -  <span style="color:${rankColour(lv)}">${esc(rankName(lv))}</span>` : ""}`;
   const win = won ? '<span class="win">WIN</span>' : "";
   return s === 1
