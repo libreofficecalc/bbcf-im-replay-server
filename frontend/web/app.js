@@ -76,7 +76,18 @@ function steamApply(root) {
     const p = steamKnown.get(el.dataset.sname), kept = el.dataset.stored || "";
     if (!p || !p.name) return;
     const cut = kept.endsWith("...") ? kept.slice(0, -3) : null;
-    if (cut !== null && p.name.startsWith(cut)) el.textContent = p.name;
+    if (cut !== null && p.name.startsWith(cut)) {
+      el.textContent = p.name;
+      // the same name in tooltips and menus around it (a row, a header)
+      const scope = el.closest(".prow, .rep, .phead, .lrow") || root;
+      [scope, ...scope.querySelectorAll("[data-tip]")].forEach(t => {
+        if (t.dataset.tip && t.dataset.tip.includes(kept)) t.dataset.tip = t.dataset.tip.split(kept).join(p.name);
+      });
+      if (scope.dataset.name === kept) scope.dataset.name = p.name;
+      [scope, ...scope.querySelectorAll("[data-label]")].forEach(t => {
+        if (t.dataset.label && t.dataset.label.includes(kept)) t.dataset.label = t.dataset.label.split(kept).join(p.name);
+      });
+    }
   });
 }
 async function steamFill(root, tries = 0) {

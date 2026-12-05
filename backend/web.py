@@ -20,6 +20,6 @@ def site(name="index.html"):
     if name not in FILES:
         abort(404)
     resp = send_from_directory(WEB_DIR, name)
-    # short cache: the page changes while it is being worked on; the data has its own caching
-    resp.headers["Cache-Control"] = "public, max-age=60"
+    # images never change (a week); the page's own code is checked again every 10 minutes (a 304 when unchanged)
+    resp.headers["Cache-Control"] = "public, max-age=%d" % (604800 if name.endswith((".png", ".ico")) else 600)
     return resp

@@ -37,6 +37,17 @@ from stats import stats
 app.register_blueprint(stats)
 from steam_profiles import steam
 app.register_blueprint(steam)
+
+
+@app.after_request
+def api_cache(resp):
+    """GET answers of /api/v2 without their own Cache-Control: a replay search may be reused for a
+    minute (new uploads keep coming), everything else (players, profiles, leaderboards) for five.
+    Going back, reopening a page or a second tab then costs the database nothing."""
+    if request.method == "GET" and resp.status_code == 200 and request.path.startswith("/api/v2/") \
+            and "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "public, max-age=%d" % (60 if request.path.startswith("/api/v2/replays") else 300)
+    return resp
 limiter.limit("120 per minute")(steam)   # a page asks for its players' names and avatars, then the ones still pending
 
 
