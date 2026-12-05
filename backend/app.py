@@ -10,6 +10,7 @@ import sqlalchemy
 import mariadb
 from models import ReplayOrm
 from api_v2 import api_v2, record_summaries
+from web import web
 from sqlalchemy.exc import SQLAlchemyError
 from flask_limiter import Limiter
 from flask import abort, Response, send_file
@@ -30,6 +31,7 @@ limiter = Limiter(
 )
 limiter.init_app(app)
 app.register_blueprint(api_v2)
+app.register_blueprint(web)
 from stats import stats
 app.register_blueprint(stats)
 
