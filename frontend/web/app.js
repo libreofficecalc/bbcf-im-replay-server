@@ -283,7 +283,7 @@ function bindRankPick(id, onPick) {
 // Opening a replay in the game: the mod registers bbcfim:// for the Windows user; the browser
 // asks to open BlazBlue Centralfiction; the mod downloads the replay and plays it.
 // The first mod version with replay links (bbcfim://): put the release's number here when it ships.
-const WATCH_NEEDS = "a version newer than v8.9.3";
+const WATCH_NEEDS = "version 9.0 (unreleased, stay tuned)";
 const WATCH_TIP = `Watch in-game\nOpens the game (Steam starts it if it is closed) and tells the BBCF Improvement Mod to download this replay and play it in the replay theater. Your browser asks first.\n\nNeeds the BBCF Improvement Mod installed, ${WATCH_NEEDS}.`;
 const SAVE_TIP = "Download the replay file\nPut it in the game's Save/Replay folder to watch it without the mod's replay links.";
 const EYE = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 5C6.5 5 2.4 8.6 1 12c1.4 3.4 5.5 7 11 7s9.6-3.6 11-7c-1.4-3.4-5.5-7-11-7zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>';
