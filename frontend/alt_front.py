@@ -20,9 +20,12 @@ except ImportError:
 
 
 # Define the Dash app
-app = dash.Dash(__name__)
-app.title = "BBCF IM replay database"
+# The old page, kept at /legacy/: the site's address now opens the new one (website.py, frontend/web).
+app = dash.Dash(__name__, url_base_pathname="/legacy/")
+app.title = "BBCF IM replay database (legacy)"
 front = app.server
+import website  # noqa: E402  (frontend/website.py, next to this file)
+website.install(front)
 WARNING_TEXT2 = "datetime_ is the local time where the replay was recorded. upload_datetime_ is the time in UTC-4 when the replay was uploaded."
 WARNING_TEXT = "Showing latest 50 replays by upload time"
 VIDEO_EXPLANATION_URL = "https://youtu.be/oVJ-JNeJBVo"

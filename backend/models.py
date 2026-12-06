@@ -14,6 +14,8 @@ class ReplayOrm(db.Model):
         filename = db.Column(db.String(255), primary_key=True)
         datetime_ = db.Column(DateTime)
         upload_datetime_ = db.Column(DateTime)
+        datetime_recorder = db.Column(DateTime)       # the recorder's clock (migrations/006)
+        recorder_tz = db.Column(db.SmallInteger)      # its UTC offset in minutes, NULL = unknown
         p1_steamid64 = db.Column(db.Integer)
         p2_steamid64 = db.Column(db.Integer)
         recorder_steamid64 = db.Column(db.Integer)

@@ -40,7 +40,7 @@ api_v2 = Blueprint("api_v2", __name__)
 MAX_LIMIT = 500
 COUNT_CAP = 10000   # "10,000+": a count never reads more than this
 COLUMNS = ("filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, "
-           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level")
+           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz")
 
 
 # No API query may run longer than this: a search too broad for the indexes is refused (503)

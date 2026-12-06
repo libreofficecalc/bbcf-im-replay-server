@@ -4,12 +4,13 @@ from credentials.config import Config
 import io
 import hashlib
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from flask_sqlalchemy import SQLAlchemy
 import sqlalchemy
 import mariadb
 from models import ReplayOrm
 from api_v2 import api_v2, record_summaries
+from web import web
 from sqlalchemy.exc import SQLAlchemyError
 from flask_limiter import Limiter
 from flask import abort, Response, send_file
@@ -23,15 +24,43 @@ app = Flask(__name__)
 app.config.from_object(Config)
 db = SQLAlchemy(app)
 
+def client_address():
+    """The visitor, for the rate limits. The website's calls arrive through the frontend on this same
+    machine (frontend/website.py), which names the visitor in X-Forwarded-For; that header is believed
+    only from this machine, so nobody can pick their own key from outside."""
+    addr = get_remote_address()
+    if addr in ("127.0.0.1", "::1"):
+        fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return addr
+
+
 limiter = Limiter(
-    key_func=get_remote_address,
+    key_func=client_address,
     default_limits=["30 per minute"], 
     storage_uri="memory://"
 )
 limiter.init_app(app)
 app.register_blueprint(api_v2)
+app.register_blueprint(web)
+limiter.exempt(web)   # the website's own files (36 portraits, CSS, JS): only its /api/v2 calls count
 from stats import stats
 app.register_blueprint(stats)
+from steam_profiles import steam
+app.register_blueprint(steam)
+
+
+@app.after_request
+def api_cache(resp):
+    """GET answers of /api/v2 without their own Cache-Control: a replay search may be reused for a
+    minute (new uploads keep coming), everything else (players, profiles, leaderboards) for five.
+    Going back, reopening a page or a second tab then costs the database nothing."""
+    if request.method == "GET" and resp.status_code == 200 and request.path.startswith("/api/v2/") \
+            and "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "public, max-age=%d" % (60 if request.path.startswith("/api/v2/replays") else 300)
+    return resp
+limiter.limit("120 per minute")(steam)   # a page asks for its players' names and avatars, then the ones still pending
 
 
 
@@ -101,6 +130,40 @@ def parse_replay_metadata(data,fname):
         return replay_metadata
 
 from sqlalchemy import text
+import math
+
+# Match times in UTC (migrations/006_utc_times.sql). The replay file has the recorder's wall clock
+# and no time zone; the upload time is the server's UTC clock. A replay sent right after its match
+# (what the mod's uploader does) gives the recorder's offset: clock - upload, rounded UP to 15
+# minutes because the upload always comes a little after the match. Replays sent long after their
+# match (old ones in bulk) take the recorder's last known offset; with none, the time stays the
+# recorder's clock and recorder_tz stays NULL.
+TZ_LOWEST, TZ_HIGHEST = -12 * 60, 14 * 60   # minutes east of UTC
+TZ_KEEP_WINDOW = 45                          # a known offset still explains an upload this many minutes late
+
+def utc_match_time(clock, uploaded, recorder):
+        """(match time in UTC or the clock as is, offset in minutes or None)"""
+        diff = (clock - uploaded).total_seconds() / 60.0
+        known = None
+        if recorder:
+                row = db.session.execute(text("SELECT tz FROM recorder_tz WHERE recorder_steamid64 = :r"), {"r": recorder}).first()
+                known = int(row[0]) if row else None
+        tz = None
+        if TZ_LOWEST - 15 <= diff <= TZ_HIGHEST:
+                if known is not None and 0 <= known - diff <= TZ_KEEP_WINDOW:
+                        tz = known
+                else:
+                        tz = int(math.ceil(diff / 15.0) * 15)
+                        tz = max(TZ_LOWEST, min(TZ_HIGHEST, tz))
+                        if recorder and tz != known:   # first seen, or the clocks changed (summer time)
+                                db.session.execute(text("INSERT INTO recorder_tz (recorder_steamid64, tz, updated) VALUES (:r, :t, :u) "
+                                                        "ON DUPLICATE KEY UPDATE tz = :t, updated = :u"), {"r": recorder, "t": tz, "u": uploaded})
+        elif known is not None:
+                tz = known
+        if tz is None:
+                return clock, None
+        return clock - timedelta(minutes=tz), tz
+
 def db_insert(replay_metadata):
         with app.app_context():
 #                db.reflect()
@@ -113,8 +176,18 @@ def db_insert(replay_metadata):
 #                        __table__ = db.metadata.tables['replay_metadata']
                 try:
 #                        new_row = ReplayOrm(date_='2022-01-01', player_one = 't', filename = 'f2342werwer')
+                        uploaded = datetime.now(timezone.utc).replace(tzinfo=None)
+                        clock = replay_metadata['date1']
+                        try:
+                                utc, tz = utc_match_time(clock, uploaded, replay_metadata['recorder_steamid64'])
+                        except Exception as e:   # never lose an upload over the time zone
+                                print("utc_match_time:", e)
+                                utc, tz = clock, None
+                        replay_metadata['date1'] = utc   # the summaries (months, last played) count UTC too
                         new_row = ReplayOrm(
-                                datetime_ = replay_metadata['date1'],
+                                datetime_ = utc,
+                                datetime_recorder = clock,
+                                recorder_tz = tz,
                                 winner = replay_metadata['winner'],
                                 p1 = replay_metadata['p1_name'],
                                 p2 = replay_metadata['p2_name'],
@@ -127,7 +200,7 @@ def db_insert(replay_metadata):
                                 recorder_steamid64 = replay_metadata['recorder_steamid64'],
                                 p1_level = replay_metadata['p1_level'],
                                 p2_level = replay_metadata['p2_level'],
-                                upload_datetime_ = datetime.now()
+                                upload_datetime_ = uploaded
                                 )
                         db.session.add(new_row)
                         db.session.commit()
