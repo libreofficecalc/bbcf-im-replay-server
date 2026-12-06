@@ -34,7 +34,7 @@ backups and that memory are in `/root/replay-server-upgrade`.
 | 2 | Database cache 128 MB -> 1 GB | the table and its indexes are ~920 MB, so most searches read from disk. With 4,000 uploads coming in, a search took 20.5 s with 128 MB and 3.9 s with 1 GB | MariaDB restarts (~10 s). No cost: memory the server already has (~2.4 GB free) |
 | 3 | Rank columns + small summary tables | where the ranks and the player summaries go | instant |
 | 4 | New code | the new API and statistics; uploads store ranks; fixes an SQL injection in the website's name box and connections left open after a failed query | services restart (a few seconds) |
-| 5 | Backend: 8 threads per worker | today 2 slow searches stop every upload and download until they finish | backend restarts (a few seconds) |
+| 5 | Backend: 4 workers (was 8 threads per worker until 2026-12-06: threads never time out a stalled upload, and the backend stopped answering after ~23 hours) | today 2 slow searches stop every upload and download until they finish | backend restarts (a few seconds), ~150 MB |
 | 6 | Read the ranks from the stored replay files | the ranks of replays uploaded before today (new uploads store theirs from step 4 on) | ~20 min reading files at the lowest disk/CPU priority, ~2 min writing |
 | 7 | Search indexes | a character's replays page 20: 114 s -> 0.7 s; a player's replays per character: 12.6 s -> 0.03 s | online, ~3 min, +60 MB |
 | 8 | Work out the summaries | player pages, leaderboards and statistics read these small tables instead of the 1.4 M replays | online, ~2 min |
@@ -56,7 +56,7 @@ current code to the end, checked against a recount of every rank from the files.
   this was made from (commit `6b986e8`), and stops to ask if one was changed since.
 - `/etc/mysql/mariadb.conf.d/99-replay-server.cnf` (step 2: one setting).
 - `/etc/systemd/system/bbcf-backend.service.d/replay-upgrade.conf` (step 5: the same start
-  command plus `--threads 8`).
+  command with `-w 4 --timeout 30`).
 - Database `test_db`: two columns and new indexes on `replay_metadata`, and new small tables
   (`players`, `player_names`, `player_characters`, `player_matchups`, `stats_cache`,
   `activity_months`, `activity_days`).

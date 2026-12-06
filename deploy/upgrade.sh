@@ -77,10 +77,10 @@ undo() {
     tar -xzf "$STATE/backup/code.tar.gz" -C "$APP" || die "could not unpack the code backup"
     rm -f "$STATE/done/code"; restart_web; ok "old code running"
   fi
-  if [ -e "$UNIT_DIR/$BACKEND_UNIT.service.d/replay-upgrade.conf" ] && ask "Remove the backend threads setting" \
-      "Back to gunicorn -w 2 without threads." "The backend restarts: a few seconds without answers."; then
+  if [ -e "$UNIT_DIR/$BACKEND_UNIT.service.d/replay-upgrade.conf" ] && ask "Remove the backend workers setting" \
+      "Back to the original start command (gunicorn -w 2)." "The backend restarts: a few seconds without answers."; then
     rm -f "$UNIT_DIR/$BACKEND_UNIT.service.d/replay-upgrade.conf"; $SYSTEMCTL daemon-reload
-    rm -f "$STATE/done/threads"; restart_web; ok "threads setting removed"
+    rm -f "$STATE/done/threads"; restart_web; ok "workers setting removed"
   fi
   if [ -e "$CNF_DIR/99-replay-server.cnf" ] && ask "Put the database cache back to 128 MB" \
       "Removes $CNF_DIR/99-replay-server.cnf." "MariaDB restarts: about 10 seconds without uploads or searches."; then
@@ -198,13 +198,16 @@ if ! is_done code; then
   fi
 fi
 if ! is_done threads && is_done code; then
-  if ask "Backend: 8 threads per worker" \
-      "Today the backend has 2 workers, so two slow searches stop every upload and download until they finish. With 8 threads each, the others keep going. The 4,000-upload test above ran this way." \
-      "The backend restarts: a few seconds without answers. Memory: a few MB."; then
+  # Not threads (--threads 8, applied 2026-12-05): a threaded worker never times out a request, so every
+  # client that stopped sending in the middle of an upload kept a thread forever, and after ~23 hours all 16
+  # were taken and the backend answered nothing. Plain workers are killed and replaced after 30 s instead.
+  if ask "Backend: 4 workers" \
+      "Today the backend has 2 workers, so two slow searches stop every upload and download until they finish. With 4, two more keep going. Each still has the 30 s timeout that replaces a worker stuck on a client that stopped sending." \
+      "The backend restarts: a few seconds without answers. Memory: about 150 MB."; then
     EXEC=$($SYSTEMCTL cat "$BACKEND_UNIT" | grep '^ExecStart=' | tail -1 | cut -d= -f2-)
     if [ -z "$EXEC" ] || ! echo "$EXEC" | grep -q gunicorn; then warn "could not read the backend's start command; left as it is"
     else
-      echo "$EXEC" | grep -q -- '--threads' && NEWEXEC="$EXEC" || NEWEXEC="${EXEC/gunicorn /gunicorn --threads 8 }"
+      NEWEXEC=$(echo "$EXEC" | sed -E 's/ --threads [0-9]+//; s/ --timeout [0-9]+//; s/ -w [0-9]+//; s#gunicorn #gunicorn -w 4 --timeout 30 #')
       mkdir -p "$UNIT_DIR/$BACKEND_UNIT.service.d"
       printf '# replay server upgrade\n[Service]\nExecStart=\nExecStart=%s\n' "$NEWEXEC" > "$UNIT_DIR/$BACKEND_UNIT.service.d/replay-upgrade.conf"
       $SYSTEMCTL daemon-reload; restart_web
