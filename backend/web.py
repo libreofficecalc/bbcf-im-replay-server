@@ -1,8 +1,10 @@
-"""The replay website (frontend/web: one HTML page, its CSS and JS) served at /web/.
+"""The replay website (frontend/web: one HTML page, its CSS and JS) served at /web/ of the backend.
 
 Static files only: every number on it comes from /api/v2 on this same server, so it needs no
-database access, no extra process and no build step. The old Dash page (frontend/alt_front.py)
-is untouched and keeps running where it did.
+database access, no extra process and no build step. The public address serves the same page at
+its root from the frontend (frontend/website.py, which passes /api/v2 and /download through to
+this backend); this copy is for local development and anyone reaching the backend's port directly.
+The old Dash page (frontend/alt_front.py) moved to /legacy/ of the frontend.
 """
 from pathlib import Path
 

@@ -24,8 +24,20 @@ app = Flask(__name__)
 app.config.from_object(Config)
 db = SQLAlchemy(app)
 
+def client_address():
+    """The visitor, for the rate limits. The website's calls arrive through the frontend on this same
+    machine (frontend/website.py), which names the visitor in X-Forwarded-For; that header is believed
+    only from this machine, so nobody can pick their own key from outside."""
+    addr = get_remote_address()
+    if addr in ("127.0.0.1", "::1"):
+        fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return addr
+
+
 limiter = Limiter(
-    key_func=get_remote_address,
+    key_func=client_address,
     default_limits=["30 per minute"], 
     storage_uri="memory://"
 )
