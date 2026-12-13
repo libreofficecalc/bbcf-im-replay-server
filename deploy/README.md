@@ -63,6 +63,36 @@ current code to the end, checked against a recount of every rank from the files.
 
 No new services, no new packages, no open ports, no credentials stored anywhere.
 
+## Second stage: UTC match times and the new website (not deployed yet)
+
+Everything after the first stage (`upgrade.sh`) is in this repository but not on the server: match
+times in UTC, Steam names and avatars, the new website at the site's address (the old table page
+moves to `/legacy/`), and the index the website's default order needs. Order matters: the
+database first, the code last (the new code reads the new columns and tables).
+
+1. Back up first: `mariadb-dump test_db > /root/pre_stage2.sql`, and a tar of the service's
+   `backend/` and `frontend/` folders.
+2. Database, all online (`mariadb test_db < file`):
+   - `migrations/006_utc_times.sql`: two columns and the `recorder_tz` table (instant).
+   - `migrations/007_steam_profiles.sql`: the `steam_profiles` table.
+   - `migrations/008_upload_index.sql`: the index for "newest upload first" with no filter. It
+     reads the whole table (the first stage's indexes took about 30 s on the server; more than
+     10 minutes on a slow disk); the site keeps working meanwhile. Without it that order answers "this search takes
+     too long".
+3. Code: `backend/` (`app.py`, `models.py`, `api_v2.py`, `stats.py`, `steam_profiles.py`,
+   `web.py`), `frontend/alt_front.py`, `frontend/website.py` and the whole `frontend/web/` folder.
+   Restart both services.
+4. `python3 tools/backfill_utc.py --dry-run`, then without `--dry-run`: works out every recorder's
+   time zone and moves the old match times to UTC (rows imported before 2026-02 have no usable
+   upload time and stay on the recorder's clock). Uploads arriving meanwhile are converted by the
+   new `app.py` itself.
+5. Check: `/api/v2/replays?limit=1` has `recorder_tz`; `/api/v2/replays?limit=50&sort=uploaded`
+   answers in well under a second; the site's address opens the new website, `/legacy/` the old page.
+
+Undo: put the backed-up code back and restart first (the new code writes UTC times), then
+`undo_008.sql` and `undo_006.sql` (it moves every match time back to the recorder's clock, kept in
+`datetime_recorder`). 007's table can stay: the old code never reads it.
+
 ## Undo
 
 ```
