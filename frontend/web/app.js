@@ -349,7 +349,7 @@ async function pageOverview() {
   const maxDay = Math.max(1, ...perDay.map(d => d[1]));
   view().innerHTML = `
     <div class="grid4">
-      <a class="card click tile" href="#/replays" style="color:inherit"${tipAttr("Click: the newest replays")}>
+      <a class="card click tile" href="#/replays?sort=newest" style="color:inherit"${tipAttr("Click: the newest replays")}>
         <div class="lbl">Replays</div><div class="val">${Num(o.replays)}</div><div class="note">every match uploaded so far</div></a>
       <a class="card click tile" href="#/players" style="color:inherit"${tipAttr("Click: every player")}>
         <div class="lbl">Players</div><div class="val">${Num(o.players)}</div><div class="note">${Num(o.ranked_players)} of them above LV1</div></a>
@@ -441,7 +441,7 @@ function drawMatchups(o) {
   const rowHtml = r => {
     const tip = `${charName(r.a)} wins ${Percent(r.rate)} against ${charName(r.b)}\n${Num(r.w)} wins out of ${Num(r.g)} games\n\nClick: the replays of this matchup`;
     return `<div class="lrow" data-a="${r.a}" data-b="${r.b}" style="grid-template-columns:${tpl}"${tipAttr(tip)}>
-      <span style="display:flex;align-items:center;gap:8px;min-width:0">${icon(r.a)}<span style="width:6.5em">${esc(charName(r.a))}</span>
+      <span style="display:flex;align-items:center;gap:8px;min-width:0">${icon(r.a, "ic16 flip")}<span style="width:6.5em">${esc(charName(r.a))}</span>
         <span class="faint">vs</span>${icon(r.b)}<span class="soft">${esc(charName(r.b))}</span></span>
       <span class="rate">${rateBar(r.rate)}<span style="width:3em;color:${rateColour(0.5 + (r.rate - 0.5) * 2.5)}">${Percent(r.rate)}</span></span>
       <span class="soft">${Short(r.g)}</span></div>`;
@@ -786,10 +786,10 @@ async function pageReplays(p) {
     character: p.character !== undefined && p.character !== "" ? +p.character : -1,
     opponent_name: p.opponent_name || "", opponent_character: p.opponent_character !== undefined && p.opponent_character !== "" ? +p.opponent_character : -1,
     winner: p.winner || "", min_level: +p.min_level || 0, opponent_min_level: +p.opponent_min_level || 0,
-    from: p.from || "", to: p.to || "", sort: p.sort || "newest", page: +(p.page || 0) };
+    from: p.from || "", to: p.to || "", sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0) };
   const state = () => ({ player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent_name: f.opponent_name,
     opponent_character: f.opponent_character >= 0 ? f.opponent_character : "", winner: f.winner, min_level: f.min_level || "",
-    opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "newest" ? "" : f.sort });
+    opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "uploaded" ? "" : f.sort });
   const set = ch => go("/replays", { ...state(), page: "", ...ch });
   const extra = [f.winner, f.min_level, f.opponent_min_level, f.from || f.to].filter(Boolean).length;
   const leftName = f.character >= 0 ? charName(f.character) : f.pname || f.name || "the left side";
@@ -808,8 +808,8 @@ async function pageReplays(p) {
           <svg viewBox="0 0 14 14" width="14" height="14"><path d="M0 1h14L8.5 7.5V13l-3-1.5V7.5z" fill="currentColor"/></svg>Filters${extra ? ` (${extra})` : ""}</button></div>
         <div class="field blank"><span class="cap small">.</span><a class="btn ghost" href="#/replays">Clear</a></div>
         <div class="field blank"><span class="cap small">.</span><button class="btn primary" id="rgo" style="width:130px">Search</button></div>
-        <div class="field" style="margin-left:auto"><span class="cap small">SORT BY</span><select id="rsort" style="width:230px">
-          ${[["newest", "Newest first"], ["oldest", "Oldest first"], ["uploaded", "Newest upload first"]].map(([v, t]) => `<option value="${v}"${f.sort === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+        <div class="field" style="margin-left:auto"><span class="cap small">SORT BY</span><select id="rsort" style="width:290px">
+          ${[["uploaded", "Newest first (by upload time)"], ["newest", "Newest first (by play time)"], ["oldest", "Oldest first (by play time)"]].map(([v, t]) => `<option value="${v}"${f.sort === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
       </div>
     </div>
     <div id="rrows" style="margin-top:12px"><div class="centre"><span class="soft loading">Asking the online database</span></div></div>
@@ -848,7 +848,7 @@ async function pageReplays(p) {
   if ($("#rpx")) $("#rpx").addEventListener("click", () => set({ player: "", pname: "" }));
   bindCharPick("rpc", c => set({ character: c >= 0 ? c : "" }));
   bindCharPick("roc", c => set({ opponent_character: c >= 0 ? c : "" }));
-  $("#rsort").addEventListener("change", e => set({ sort: e.target.value === "newest" ? "" : e.target.value }));
+  $("#rsort").addEventListener("change", e => set({ sort: e.target.value === "uploaded" ? "" : e.target.value }));
 
   const q = { limit: LIMIT, count: 1 };
   if (f.page) q.offset = f.page * LIMIT;
@@ -862,11 +862,11 @@ async function pageReplays(p) {
   if (f.opponent_min_level) q.opponent_min_level = f.opponent_min_level;
   if (f.from) q.from = f.from;
   if (f.to) q.to = f.to + " 23:59:59";
-  if (f.sort !== "newest") q.sort = f.sort;
+  q.sort = f.sort;
   try {
     const d = await api("/api/v2/replays" + qs(q));
     const reps = d.replays || [];
-    $("#rrows").innerHTML = reps.length ? reps.map(replayRow).join("") : '<div class="centre">No replay matches these filters.</div>';
+    $("#rrows").innerHTML = reps.length ? reps.map(r => replayRow(r, f.sort === "uploaded")).join("") : '<div class="centre">No replay matches these filters.</div>';
     steamFill($("#rrows"));
     const total = d.count || 0, capped = d.count_capped;
     const pages = Math.max(1, Math.ceil(Math.min(total, 10000) / LIMIT));
@@ -903,6 +903,13 @@ function matchWhen(r) {
     t: dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     tip: `Your time. Played at ${new Date(t + z * 60000).toISOString().slice(11, 16)} on the recorder's clock (${zs}).` };
 }
+// The upload time (always UTC on the server) in the viewer's time.
+function uploadWhen(r) {
+  const t = parseUtc(r.upload_datetime_);
+  if (t == null) return null;
+  const dt = new Date(t);
+  return { d: dt.getDate() + " " + MONTHS[dt.getMonth()] + " " + dt.getFullYear(), t: dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) };
+}
 function sideHtml(r, s) {
   const id = String(r["p" + s + "_steamid64"]), name = r["p" + s], c = r["p" + s + "_toon"];
   let lv = r["p" + s + "_level"];
@@ -915,8 +922,11 @@ function sideHtml(r, s) {
     ? `<div class="side"><img src="chars/${c}.png" alt="${esc(charName(c))}" loading="lazy"><div class="who">${nm}<div class="sl">${win ? win + " " : ""}${sub}</div></div></div>`
     : `<div class="side r"><img src="chars/${c}.png" alt="${esc(charName(c))}" loading="lazy">${win}<div class="who">${nm}<div class="sl">${sub}</div></div></div>`;
 }
-function replayRow(r) {
-  const w = matchWhen(r);
+// byUpload: the list is in upload order, so the date shown is the upload's (the tooltip has both).
+function replayRow(r, byUpload) {
+  const p = matchWhen(r), u = uploadWhen(r);
+  const tip = [p.tip ? "Played " + p.d + " " + p.t + ". " + p.tip : "", u ? `Uploaded ${u.d} ${u.t}, your time.` : ""].filter(Boolean).join("\n");
+  const w = byUpload && u ? { d: u.d, t: u.t, tip } : { d: p.d, t: p.t, tip };
   const label = `${r.p1 || "Offline player"} (${charName(r.p1_toon)}) vs ${r.p2 || "Offline player"} (${charName(r.p2_toon)})`;
   return `<div class="rep">
     <div class="match">${sideHtml(r, 1)}<span class="vs">VS</span>${sideHtml(r, 2)}</div>

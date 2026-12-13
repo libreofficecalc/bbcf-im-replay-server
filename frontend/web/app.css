@@ -188,7 +188,7 @@ input::placeholder { color: var(--faint); }
 .rep .side { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .rep .side.r { flex-direction: row-reverse; text-align: right; }
 .rep .side img { width: 96px; height: 96px; object-fit: contain; object-position: bottom; align-self: flex-end; margin-bottom: 4px; flex: none; }
-.rep .side.r img { transform: scaleX(-1); }
+.rep .side:not(.r) img { transform: scaleX(-1); }   /* the art faces left: mirror the left one so they face each other */
 .rep .who { min-width: 0; }
 .rep .nm { font-size: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; color: var(--text); }
 .rep a.nm:hover { color: var(--accent-hover); }
@@ -260,3 +260,4 @@ input::placeholder { color: var(--faint); }
   .phead { flex-wrap: wrap; }
   .phead .btns { width: 100%; }
 }
+.icon.flip { transform: scaleX(-1); }   /* "A vs B": A faces B */
