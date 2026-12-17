@@ -86,6 +86,10 @@ function steamApply(root) {
       [scope, ...scope.querySelectorAll("[data-tip]")].forEach(t => {
         if (t.dataset.tip && t.dataset.tip.includes(kept)) t.dataset.tip = t.dataset.tip.split(kept).join(full);
       });
+      const jk = JSON.stringify(kept).slice(1, -1), jf = JSON.stringify(full).slice(1, -1);
+      [scope, ...scope.querySelectorAll("[data-rtip]")].forEach(t => {
+        if (t.dataset.rtip && t.dataset.rtip.includes(jk)) t.dataset.rtip = t.dataset.rtip.split(jk).join(jf);
+      });
       if (scope.dataset.name === kept) scope.dataset.name = full;
       [scope, ...scope.querySelectorAll("[data-label]")].forEach(t => {
         if (t.dataset.label && t.dataset.label.includes(kept)) t.dataset.label = t.dataset.label.split(kept).join(full);
@@ -109,19 +113,30 @@ async function steamFill(root, tries = 0) {
     } catch (e) { break; }
   }
   steamApply(root);
-  if (pending.length && tries < 8 && root.isConnected) setTimeout(() => steamFill(root, tries + 1), 1500);
+  // the server asks Steam in the background: look again a little later each time
+  if (pending.length && tries < 6 && root.isConnected) setTimeout(() => steamFill(root, tries + 1), 1500 * (tries + 1));
 }
 const tipAttr = t => t ? ` data-tip="${esc(t)}"` : "";
 
 // ---------------------------------------------------------------------------------------------
 // Data
 const cache = new Map();
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+// A busy answer (503: a query over the time limit on a cold cache, 429: too many calls) is asked
+// again twice: what the first try read is in the database's cache by then, so the retry is quick.
+async function fetchJson(path) {
+  for (let tries = 0; ; ++tries) {
+    let r;
+    try { r = await fetch(path); }
+    catch (e) { if (tries < 2) { await sleep(800 * (tries + 1)); continue; } throw e; }
+    if (r.ok) return r.json();
+    if ((r.status === 503 || r.status === 429) && tries < 2) { await sleep(r.status === 429 ? 4000 : 400 + 800 * tries); continue; }
+    throw new Error((await r.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || r.status);
+  }
+}
 function api(path) {
   if (cache.has(path)) return cache.get(path);
-  const p = fetch(path).then(async r => {
-    if (!r.ok) throw new Error((await r.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || r.status);
-    return r.json();
-  });
+  const p = fetchJson(path);
   cache.set(path, p);
   p.catch(() => cache.delete(path));
   return p;
@@ -144,11 +159,27 @@ const failHtml = e => `<div class="centre"><div><div class="err">Could not load 
 
 // ---------------------------------------------------------------------------------------------
 // Tooltips (ImGui-like) and right-click menus
+// Structured tooltips (data-rtip, made by rtip()): a title, a line under it, label / value rows
+// with the numbers that matter coloured, and what a click does, in small grey at the bottom.
+const rtip = o => ` data-rtip="${esc(JSON.stringify(o))}"`;
+function rtipHtml(o) {
+  const row = r => `<span class="l">${esc(r[0])}</span><span class="v"${r[2] ? ` style="color:${esc(r[2])}"` : ""}>${esc(r[1])}</span>`;
+  return (o.t ? `<div class="tt">${o.i != null ? icon(o.i, "ic16") : ""}${esc(o.t)}</div>` : "")
+    + (o.s ? `<div class="ts">${esc(o.s)}</div>` : "")
+    + (o.r && o.r.length ? `<div class="tr">${o.r.map(row).join("")}</div>` : "")
+    + (o.n ? `<div class="tn">${esc(o.n)}</div>` : "")
+    + (o.h && o.h.length ? `<div class="th">${o.h.map(esc).join("<br>")}</div>` : "");
+}
 document.addEventListener("mousemove", e => {
-  const t = e.target.closest && e.target.closest("[data-tip]");
+  const t = e.target.closest && e.target.closest("[data-tip],[data-rtip]");
   const tip = $("#tip");
   if (!t) { tip.hidden = true; return; }
-  tip.textContent = t.dataset.tip;
+  if (t.dataset.rtip) {
+    if (tip.dataset.src !== t.dataset.rtip) { try { tip.innerHTML = rtipHtml(JSON.parse(t.dataset.rtip)); } catch (err) { tip.textContent = ""; } tip.dataset.src = t.dataset.rtip; }
+    tip.classList.add("rich");
+  } else {
+    tip.textContent = t.dataset.tip; tip.dataset.src = ""; tip.classList.remove("rich");
+  }
   tip.hidden = false;
   const w = tip.offsetWidth, h = tip.offsetHeight;
   tip.style.left = Math.min(e.clientX + 16, innerWidth - w - 8) + "px";
@@ -320,13 +351,16 @@ const rankedSwitch = (id, on, available = true) => available
   : `<label class="check faint"${tipAttr("Every game here has a LV1 / AUTH player: every game is counted.")}><input type="checkbox" disabled>Ignore LV1 / AUTH players</label>`;
 
 // cols: [key, title, tip, sortable]
-function colTitles(cols, sort, desc, template) {
-  return `<div class="cols" style="grid-template-columns:${template}">${cols.map(([k, t, tip, can]) => {
+// gap: the rows' column-gap, so each title sits over its column; a fifth entry "r" right-aligns
+// the title over a right-aligned (number) column.
+function colTitles(cols, sort, desc, template, gap) {
+  return `<div class="cols" style="grid-template-columns:${template}${gap ? ";column-gap:" + gap : ""}">${cols.map(([k, t, tip, can, align]) => {
     const cur = can && k === sort;
     const full = [tip, can ? "Click to sort by this; again to reverse" : ""].filter(Boolean).join("\n");
-    return `<span class="${can ? "sort" : ""}${cur ? " cur" + (desc ? "" : " asc") : ""}" data-sort="${can ? k : ""}"${tipAttr(full)}>${esc(t)}</span>`;
+    return `<span class="${can ? "sort" : ""}${cur ? " cur" + (desc ? "" : " asc") : ""}${align === "r" ? " ar" : ""}" data-sort="${can ? k : ""}"${tipAttr(full)}>${esc(t)}</span>`;
   }).join("")}</div>`;
 }
+const steamSeed = profiles => { for (const [id, p] of Object.entries(profiles || {})) if (!steamKnown.has(id)) steamKnown.set(id, p); };
 function bindSort(root, sort, desc, apply, ascFirst = []) {
   root.querySelectorAll(".cols [data-sort]").forEach(s => {
     if (!s.dataset.sort) return;
@@ -654,7 +688,9 @@ const standingTip = (s, what) => s ? `${Num(s.higher)} of ${Num(s.ranked_players
 async function pagePlayer(id, p) {
   view().innerHTML = loadingHtml;
   const sel = p.character !== undefined && p.character !== "" ? +p.character : -1;
+  // One call: the profile, the rank chart's points and the Steam names the server knows.
   const pr = await api(`/api/v2/players/${encodeURIComponent(id)}/profile${sel >= 0 ? "?character=" + sel : ""}`);
+  steamSeed(pr.steam);
   if (prof.key !== id + "_" + sel) { prof.year = ""; prof.key = id + "_" + sel; }
   const chars = pr.characters || [];
   const all = chars.reduce((a, c) => ({ g: a.g + c.games, w: a.w + c.wins }), { g: 0, w: 0 });
@@ -663,10 +699,13 @@ async function pagePlayer(id, p) {
   const shown = sel >= 0 ? (cr ? { level: cr.level, reached: cr.reached, character: sel, s: cr } : null) : (br ? { level: br.level, reached: br.reached, character: br.character, s: br } : null);
   const [R, G, B] = rankRgb(shown ? shown.level : 0);
   const selName = sel >= 0 ? charName(sel) : "";
+  const rankTip = shown ? rtip({ t: `${rankName(shown.level)} on ${charName(shown.character)}`, i: shown.character,
+    s: shown.reached ? "First reached " + Day(shown.reached) : "",
+    r: [["Ranked players" + (sel >= 0 ? " of " + selName : ""), Num(shown.s.ranked_players)], ["Reached a higher rank", Num(shown.s.higher), rankColour(Math.min(40, shown.level + 1))],
+      ["Reached the same one", Num(Math.max(0, shown.s.same - 1))], ["Standing", standingText(shown.s).replace(/ of .*/, ""), rankColour(shown.level)]] }) : "";
   view().innerHTML = `
     <button class="chip back" id="pback">&lt; Back</button>
     <section class="hero" id="phead" style="--rk:${R},${G},${B}">
-      ${shown ? `<img class="hero-art" src="chars/${shown.character}.png" alt="">` : ""}
       <div class="hero-main">
         ${avatar(pr.name, 6.5, id)}
         <div class="hero-id">
@@ -676,16 +715,19 @@ async function pagePlayer(id, p) {
             <button class="idchip" id="copyid"${tipAttr("Click: copy their Steam ID")}><span class="faint">Steam ID</span> ${esc(id)}</button>
             <a class="btn sm" href="https://steamcommunity.com/profiles/${esc(id)}" target="_blank" rel="noopener">Steam profile</a>
             <a class="btn sm" href="steam://friends/add/${esc(id)}">Add friend</a>
-            <a class="btn sm primary" href="#/replays${qs({ player: id, pname: pr.name, character: sel >= 0 ? sel : "" })}">All their replays</a>
+            <a class="btn sm primary" id="allreps" href="#/replays${qs({ player: id, pname: pr.name, character: sel >= 0 ? sel : "" })}">All their replays</a>
           </div>
         </div>
       </div>
-      <div class="hero-rank"${tipAttr(shown ? standingTip(shown.s, sel >= 0 ? " of " + selName : "") : "")}>
+      <div class="hero-rank"${rankTip}>
+        ${shown ? `<img class="hero-art" src="chars/${shown.character}.png" alt="${esc(charName(shown.character))}">` : ""}
+        <div class="hero-rtext">
         <div class="cap">${sel >= 0 ? "HIGHEST RANK ON " + esc(selName.toUpperCase()) : "HIGHEST RANK"}</div>
         ${shown ? `<div class="rk">${esc(rankName(shown.level))}</div>
-          <div class="soft">${sel >= 0 ? "" : "on " + icon(shown.character, "ic16") + " " + esc(charName(shown.character)) + "  ·  "}${shown.reached ? "first reached " + esc(Day(shown.reached)) : ""}</div>
+          <div class="soft">${sel >= 0 ? "" : "on " + esc(charName(shown.character)) + "  ·  "}${shown.reached ? "first reached " + esc(Day(shown.reached)) : ""}</div>
           <div class="faint">${esc(standingText(shown.s))}</div>`
         : `<div class="rk none">Unranked</div><div class="faint">${sel >= 0 ? "Never ranked up " + esc(selName) : "No ranked level in their replays"}</div>`}
+        </div>
       </div>
     </section>
     <div class="tiles">
@@ -694,7 +736,7 @@ async function pagePlayer(id, p) {
       <div class="stile"><div class="lbl">Win rate</div><div class="v" style="color:${rateColour(rate)}">${(100 * rate).toFixed(1)}%</div>
         <div class="faint">${Num(pr.wins)} W  -  ${Num(pr.games - pr.wins)} L</div></div>
       <div class="stile"><div class="lbl">Characters</div><div class="v">${chars.length}</div>
-        <div class="ticons">${chars.slice(0, 6).map(c => `<span${tipAttr(charName(c.character) + ": " + Num(c.games) + " games")}>${icon(c.character, "ic19")}</span>`).join("")}${chars.length > 6 ? `<span class="faint">+${chars.length - 6}</span>` : ""}</div></div>
+        <div class="ticons">${chars.slice(0, 6).map(c => `<span${rtip({ t: charName(c.character), i: c.character, r: [["Games", Num(c.games)], ["Win rate", Percent(c.games ? c.wins / c.games : 0), rateColour(c.games ? c.wins / c.games : 0)]] })}>${icon(c.character, "ic19")}</span>`).join("")}${chars.length > 6 ? `<span class="faint">+${chars.length - 6}</span>` : ""}</div></div>
       <div class="stile"><div class="lbl">Last played</div><div class="v sm">${esc(Ago(pr.last_played))}</div>
         <div class="faint">${esc(Day(pr.last_played))}</div></div>
       <div class="stile"${tipAttr("Replays they uploaded themselves: they were the one who recorded the match")}><div class="lbl">Uploaded by them</div><div class="v">${Num(pr.uploads)}</div>
@@ -702,7 +744,9 @@ async function pagePlayer(id, p) {
     </div>
     <div class="filterbar"><span class="cap small faint">VIEW WITH</span>
       <button class="fchip${sel < 0 ? " on" : ""}" data-c="-1"><b>All characters</b><span class="n">${Num(all.g)}</span></button>
-      ${chars.map(c => `<button class="fchip${c.character === sel ? " on" : ""}" data-c="${c.character}"${tipAttr(`${charName(c.character)}\n${Num(c.games)} games, ${Percent(c.games ? c.wins / c.games : 0)} wins\nHighest rank: ${rankName(c.max_level)}`)}>
+      ${chars.map(c => `<button class="fchip${c.character === sel ? " on" : ""}" data-c="${c.character}"${rtip({ t: charName(c.character), i: c.character,
+        r: [["Games", Num(c.games)], ["Win rate", Percent(c.games ? c.wins / c.games : 0), rateColour(c.games ? c.wins / c.games : 0)], ["Highest rank", rankName(c.max_level), rankColour(c.max_level)]],
+        h: [c.character === sel ? "Click: every character" : "Click: only " + charName(c.character)] })}>
         ${icon(c.character, "ic16")}<span>${esc(charName(c.character))}</span><span class="n">${Num(c.games)}</span>${c.max_level ? `<i class="dot" style="background:${rankColour(c.max_level)}"></i>` : ""}</button>`).join("")}
     </div>
     <div class="prow2">
@@ -718,14 +762,33 @@ async function pagePlayer(id, p) {
   steamFill($("#phead"));
   $("#pback").onclick = () => history.length > 1 ? history.back() : go("/players");
   $("#copyid").onclick = e => { navigator.clipboard && navigator.clipboard.writeText(id); e.currentTarget.classList.add("done"); };
-  $("#phead").addEventListener("contextmenu", e => { e.preventDefault(); openMenu(e.clientX, e.clientY, playerMenu(id, pr.name, false)); });
+  $("#phead").addEventListener("contextmenu", e => { e.preventDefault(); openMenu(e.clientX, e.clientY, playerMenu(id, fullName(pr.name, id), false)); });
+  $("#allreps").addEventListener("click", e => { e.preventDefault(); go("/replays", { player: id, pname: fullName(pr.name, id), character: sel >= 0 ? sel : "" }); });
   view().querySelectorAll(".fchip").forEach(c => c.addEventListener("click", () => location.replace("#/player/" + id + (+c.dataset.c >= 0 ? "?character=" + c.dataset.c : ""))));
+  const ctx = { id, pr, sel, name: () => fullName(pr.name, id) };
   profileHours(pr);
-  profileMatchups(id, pr, sel);
+  profileMatchups(ctx);
   profileChars(id, pr, sel);
-  profileOpponents(id, pr, sel);
-  profileRanks(id, sel >= 0 ? sel : (br ? br.character : (chars[0] ? chars[0].character : 0)), sel < 0 ? (br ? "best" : "most") : "");
-  profileHistory(id, pr, sel);
+  profileOpponents(ctx);
+  const rh = pr.rank_history;
+  const chartChar = rh ? rh.character : sel >= 0 ? sel : (br ? br.character : (chars[0] ? chars[0].character : 0));
+  profileRanks(id, chartChar, sel < 0 ? (br ? "best" : "most") : "", rh);
+  // The match history is the only part read from the replays themselves: asked for when it is
+  // about to come into view (at once on a tall screen).
+  whenVisible($("#phist"), () => profileHistory(id, pr, sel));
+}
+
+// A player's name as the page shows it: the Steam name when the replay cut it ("...").
+function fullName(stored, steam) {
+  const p = steamKnown.get(String(steam)), kept = stored || "";
+  if (!p || !p.name || !kept.endsWith("...")) return kept;
+  return [p.name, ...(p.aliases || [])].find(n => n.startsWith(kept.slice(0, -3))) || kept;
+}
+function whenVisible(el, run) {
+  if (!el) return;
+  if (!("IntersectionObserver" in window)) { run(); return; }
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); run(); } }, { rootMargin: "300px" });
+  io.observe(el);
 }
 
 // Play times: a bar per hour of the day, in their time (their own UTC offset, when they uploaded
@@ -737,7 +800,7 @@ function profileHours(pr) {
   if (pr.tz != null) clocks.push(["their", `Their time (${tzName(pr.tz)})`, pr.tz]);
   clocks.push(["yours", `Your time (${tzName(mine)})`, mine], ["utc", "UTC", 0]);
   if (!clocks.some(c => c[0] === prof.clock)) prof.clock = clocks[0][0];
-  const [, , off] = clocks.find(c => c[0] === prof.clock);
+  const [, clockName, off] = clocks.find(c => c[0] === prof.clock);
   const shift = Math.round(off / 60);
   const h = Array.from({ length: 24 }, (_, i) => pr.hours_utc[((i - shift) % 24 + 24) % 24]);
   const top = Math.max(1, ...h), total = pr.hours_games;
@@ -746,7 +809,8 @@ function profileHours(pr) {
   el.innerHTML = `<div class="ttl">Play times</div>
     <div class="sub">${total ? `When their ${Num(total)} matches with a known time were played. Busiest: ${hh(peak)}-${hh((peak + 1) % 24)}` : "No match of theirs has a known time of day."}</div>
     <div class="seg" id="pclock">${clocks.map(c => `<button class="${c[0] === prof.clock ? "on" : ""}" data-k="${c[0]}">${esc(c[1])}</button>`).join("")}</div>
-    <div class="hbars">${h.map((v, i) => `<div class="hb"${tipAttr(`${hh(i)}-${hh((i + 1) % 24)}\n${Num(v)} matches (${Percent(total ? v / total : 0)})`)}><i style="height:${Math.max(v ? 3 : 0, 100 * v / top)}%;opacity:${0.35 + 0.65 * v / top}"></i></div>`).join("")}</div>
+    <div class="hbars">${h.map((v, i) => `<div class="hb"${rtip({ t: `${hh(i)} - ${hh((i + 1) % 24)}`, s: clockName,
+      r: [["Matches", Num(v)], ["Share of the day", Percent(total ? v / total : 0)]], h: i === peak && v ? ["Their busiest hour"] : [] })}><i style="height:${Math.max(v ? 3 : 0, 100 * v / top)}%;opacity:${0.35 + 0.65 * v / top}"></i></div>`).join("")}</div>
     <div class="haxis">${h.map((v, i) => `<span>${i % 3 === 0 ? i : ""}</span>`).join("")}</div>`;
   el.querySelectorAll("#pclock button").forEach(b => b.addEventListener("click", () => { prof.clock = b.dataset.k; profileHours(pr); }));
 }
@@ -756,18 +820,30 @@ function muRows(pr) {
   const ranked = prof.ranked && any;
   return { any, ranked, rows: pr.matchups.map(m => ({ c: m[0], g: ranked ? m[3] : m[1], w: ranked ? m[4] : m[2] })).filter(r => r.g > 0) };
 }
-function muCard(el, r, best, sel, id, need) {
+// The replays behind a number on the profile: this player (by id, their name shown), the
+// character chosen above, and the opponent's character or account; newest matches first.
+function profileReplays(ctx, extra) {
+  go("/replays", { player: ctx.id, pname: ctx.name(), character: ctx.sel >= 0 ? ctx.sel : "", sort: "newest", ...extra });
+}
+function muTip(ctx, r, need) {
+  const who = ctx.sel >= 0 ? charName(ctx.sel) : ctx.name();
+  const rate = r.w / r.g;
+  return rtip({ t: `${who} vs ${charName(r.c)}`, i: r.c, r: [["Win rate", Percent(rate), rateColour(rate)], ["Record", `${Num(r.w)} W - ${Num(r.g - r.w)} L`], ["Games", Num(r.g)]],
+    n: need ? `Best and worst count only matchups with ${need}+ games.` : (prof.ranked ? "Games with a LV1 / AUTH player left out." : ""), h: ["Click: these replays"] });
+}
+function muCard(el, r, best, ctx, need) {
   if (!r) { el.innerHTML = `<div class="mucard none"><div class="cap small">${best ? "BEST" : "WORST"} MATCHUP</div><div class="faint">Not enough games yet (${need}+ against a character)</div></div>`; return; }
   const rate = r.w / r.g;
-  el.innerHTML = `<div class="mucard ${best ? "good" : "bad"}"${tipAttr(`${sel >= 0 ? charName(sel) : "They"} won ${Num(r.w)} of ${Num(r.g)} games against ${charName(r.c)}\nOnly matchups with ${need}+ games count.\n\nClick: these replays`)}>
-    <img class="muart" src="chars/${r.c}.png" alt="">
+  el.innerHTML = `<div class="mucard ${best ? "good" : "bad"}"${muTip(ctx, r, need)}>
+    <img class="muart" src="chars/${r.c}.png" alt="${esc(charName(r.c))}">
     <div class="cap small">${best ? "BEST" : "WORST"} MATCHUP</div>
     <div class="mu-vs">vs ${esc(charName(r.c))}</div>
     <div class="mu-n"><span class="pct">${Percent(rate)}</span><span class="faint">${Num(r.w)}-${Num(r.g - r.w)}  ·  ${Num(r.g)} games</span></div></div>`;
-  el.firstElementChild.addEventListener("click", () => go("/replays", { player: id, character: sel >= 0 ? sel : "", opponent_character: r.c }));
+  el.firstElementChild.addEventListener("click", () => profileReplays(ctx, { opponent_character: r.c }));
 }
 
-function profileMatchups(id, pr, sel) {
+function profileMatchups(ctx) {
+  const { pr } = ctx;
   const el = $("#pmu");
   const { any, ranked, rows } = muRows(pr);
   // best / worst first: the same rows, the same switch
@@ -775,28 +851,28 @@ function profileMatchups(id, pr, sel) {
   for (const n of MATCHUP_MIN) { need = n; ok = rows.filter(r => r.g >= n); if (ok.length >= 2) break; }
   // highest / lowest win rate; a tie goes to the one with more games
   const pick = worst => ok.length >= 2 ? ok.reduce((m, r) => { const d = r.w / r.g - m.w / m.g; return (worst ? d < 0 : d > 0) || (d === 0 && r.g > m.g) ? r : m; }) : null;
-  muCard($("#pbest"), pick(false), true, sel, id, need);
-  muCard($("#pworst"), pick(true), false, sel, id, need);
+  muCard($("#pbest"), pick(false), true, ctx, need);
+  muCard($("#pworst"), pick(true), false, ctx, need);
   rows.sort((x, y) => {
     const c = prof.muSort === "name" ? charName(x.c).localeCompare(charName(y.c)) : prof.muSort === "rate" ? x.w / x.g - y.w / y.g : x.g - y.g;
     return c === 0 ? y.g - x.g : prof.muDesc ? -c : c;
   });
   const top = Math.max(1, ...rows.map(r => r.g));
-  const tpl = "minmax(0,1fr) 7.5em 8.5em";
+  const tpl = "minmax(0,1fr) minmax(6em,9em) 8.5em", gap = "10px";
   el.innerHTML = `<div class="ttl">Matchups <span class="faint">vs each character</span></div>
     <div class="subsw">${rankedSwitch("pmr", ranked, any)}</div>
-    ${colTitles([["name", "OPPONENT", "", true], ["games", "GAMES", "", true], ["rate", "WIN RATE", "", true]], prof.muSort, prof.muDesc, tpl)}
+    ${colTitles([["name", "OPPONENT", "", true], ["games", "GAMES", "", true, "r"], ["rate", "WIN RATE", "", true, "r"]], prof.muSort, prof.muDesc, tpl, gap)}
     <div class="scroll">${rows.length ? rows.map(r => {
       const rate = r.w / r.g;
-      return `<div class="lrow" data-c="${r.c}" style="grid-template-columns:${tpl};column-gap:8px"${tipAttr(`${sel >= 0 ? charName(sel) : "They"} won ${Num(r.w)} of ${Num(r.g)} games against ${charName(r.c)}\n\nClick: these replays`)}>
-        <span class="cell">${icon(r.c)}${esc(charName(r.c))}</span>
-        <span class="cell"><span class="pbar" style="height:6px;flex:1"><i style="width:${100 * r.g / top}%;min-width:6px"></i></span><span class="soft num">${Num(r.g)}</span></span>
-        <span class="rate">${rateBar(rate)}<span class="num" style="color:${rateColour(rate)}">${Percent(rate)}</span></span></div>`;
+      return `<div class="lrow" data-c="${r.c}" style="grid-template-columns:${tpl};column-gap:${gap}"${muTip(ctx, r, 0)}>
+        <span class="cell">${icon(r.c)}<span class="ell">${esc(charName(r.c))}</span></span>
+        <span class="cell"><span class="pbar" style="height:6px;flex:1"><i style="width:${100 * r.g / top}%;min-width:6px"></i></span><span class="soft num" style="min-width:3.2em;text-align:right">${Num(r.g)}</span></span>
+        <span class="rate ar">${rateBar(rate)}<span class="num" style="color:${rateColour(rate)};min-width:2.6em;text-align:right">${Percent(rate)}</span></span></div>`;
     }).join("") : '<div class="centre faint" style="min-height:8em">No games here.</div>'}</div>`;
   const sw = $("#pmr");
-  if (sw) sw.addEventListener("change", e => { prof.ranked = e.target.checked; profileMatchups(id, pr, sel); });
-  bindSort(el, prof.muSort, prof.muDesc, (k, d) => { prof.muSort = k; prof.muDesc = d; profileMatchups(id, pr, sel); }, ["name"]);
-  el.querySelectorAll(".lrow").forEach(r => r.addEventListener("click", () => go("/replays", { player: id, character: sel >= 0 ? sel : "", opponent_character: r.dataset.c })));
+  if (sw) sw.addEventListener("change", e => { prof.ranked = e.target.checked; profileMatchups(ctx); });
+  bindSort(el, prof.muSort, prof.muDesc, (k, d) => { prof.muSort = k; prof.muDesc = d; profileMatchups(ctx); }, ["name"]);
+  el.querySelectorAll(".lrow").forEach(r => r.addEventListener("click", () => profileReplays(ctx, { opponent_character: r.dataset.c })));
 }
 
 // Most played characters: highest rank, games, win rate. A click filters the page to it.
@@ -808,22 +884,28 @@ function profileChars(id, pr, sel) {
       : prof.chSort === "rate" ? x.wins / x.games - y.wins / y.games : x.games - y.games;
     return c === 0 ? y.games - x.games : prof.chDesc ? -c : c;
   });
-  const tpl = "minmax(0,1fr) 6.5em 4.5em 3.5em";
+  const tpl = "minmax(0,1fr) 6em 4.5em 3.5em", gap = "10px";
   el.innerHTML = `<div class="ttl">Most played <span class="faint">${pr.characters.length} ${pr.characters.length === 1 ? "character" : "characters"}</span></div>
-    ${colTitles([["name", "CHARACTER", "", true], ["rank", "HIGHEST", "The highest rank they reached on the character", true], ["games", "GAMES", "", true], ["rate", "WR", "Win rate", true]], prof.chSort, prof.chDesc, tpl)}
+    ${colTitles([["name", "CHARACTER", "", true], ["rank", "HIGHEST", "The highest rank they reached on the character", true], ["games", "GAMES", "", true, "r"], ["rate", "WR", "Win rate", true, "r"]], prof.chSort, prof.chDesc, tpl, gap)}
     <div class="scroll">${rows.map(c => {
       const rate = c.games ? c.wins / c.games : 0;
-      return `<div class="lrow${c.character === sel ? " on" : ""}" data-c="${c.character}" style="grid-template-columns:${tpl};column-gap:8px"${tipAttr(`${charName(c.character)}\n${Num(c.wins)} wins out of ${Num(c.games)} games\nHighest rank: ${rankName(c.max_level)}${c.max_level_reached ? ", first reached " + Day(c.max_level_reached) : ""}\nLast played ${Ago(c.last_played)}\n\nClick: ${c.character === sel ? "every character" : "only " + charName(c.character)}`)}>
-        <span class="cell">${icon(c.character)}${esc(charName(c.character))}</span>
+      const tip = rtip({ t: charName(c.character), i: c.character, s: "Last played " + Ago(c.last_played),
+        r: [["Games", Num(c.games)], ["Win rate", Percent(rate), rateColour(rate)], ["Record", `${Num(c.wins)} W - ${Num(c.games - c.wins)} L`],
+          ["Highest rank", rankName(c.max_level), rankColour(c.max_level)], ...(c.max_level_reached ? [["First reached", Day(c.max_level_reached)]] : [])],
+        h: [c.character === sel ? "Click: every character" : "Click: only " + charName(c.character)] });
+      return `<div class="lrow${c.character === sel ? " on" : ""}" data-c="${c.character}" style="grid-template-columns:${tpl};column-gap:${gap}"${tip}>
+        <span class="cell">${icon(c.character)}<span class="ell">${esc(charName(c.character))}</span></span>
         <span>${c.max_level ? `<span class="rank sm" style="color:${rankColour(c.max_level)}">${esc(rankName(c.max_level))}</span>` : '<span class="faint">-</span>'}</span>
-        <span class="soft num">${Num(c.games)}</span><span class="num" style="color:${rateColour(rate)}">${Percent(rate)}</span></div>`;
+        <span class="soft num ar">${Num(c.games)}</span><span class="num ar" style="color:${rateColour(rate)}">${Percent(rate)}</span></div>`;
     }).join("")}</div>`;
   bindSort(el, prof.chSort, prof.chDesc, (k, d) => { prof.chSort = k; prof.chDesc = d; profileChars(id, pr, sel); }, ["name"]);
   el.querySelectorAll(".lrow").forEach(r => r.addEventListener("click", () => location.replace("#/player/" + id + (+r.dataset.c === sel ? "" : "?character=" + r.dataset.c))));
 }
 
-// The players they met most (the first 100 by games), sortable.
-function profileOpponents(id, pr, sel) {
+// The players they met most (the first 100 by games), sortable. "Last" is their last replay
+// together in the database (both players' Steam IDs on it), not the last time either played.
+function profileOpponents(ctx) {
+  const { pr } = ctx;
   const el = $("#popp");
   const rows = pr.opponents.slice();
   rows.sort((x, y) => {
@@ -831,31 +913,39 @@ function profileOpponents(id, pr, sel) {
       : prof.opSort === "recent" ? (x.last_played || "").localeCompare(y.last_played || "") : x.games - y.games;
     return c === 0 ? y.games - x.games : prof.opDesc ? -c : c;
   });
-  const tpl = "minmax(0,1fr) 4.5em 3.5em 7.5em";
+  const tpl = "minmax(0,1fr) 4.2em 3.4em 7.4em", gap = "10px";
   el.innerHTML = `<div class="ttl">Most played against <span class="faint">${Num(pr.opponents_total)} players</span></div>
-    ${colTitles([["name", "PLAYER", "", true], ["games", "GAMES", "", true], ["rate", "WR", "Their win rate against this player", true], ["recent", "LAST", "", true]], prof.opSort, prof.opDesc, tpl)}
+    ${colTitles([["name", "PLAYER", "", true], ["games", "GAMES", "", true, "r"], ["rate", "WR", "Their win rate against this player", true, "r"],
+      ["recent", "LAST GAME", "Their last replay together in the database", true, "r"]], prof.opSort, prof.opDesc, tpl, gap)}
     <div class="scroll">${rows.length ? rows.map(o => {
       const rate = o.games ? o.wins / o.games : 0;
-      return `<div class="lrow" data-id="${esc(o.steamid64)}" data-name="${esc(o.name)}" style="grid-template-columns:${tpl};column-gap:8px"${tipAttr(`${o.name}\n${Num(o.wins)} - ${Num(o.games - o.wins)} against them\nLast played ${Ago(o.last_played)}\n\nClick: the replays of these two\nRight-click: more`)}>
+      const tip = rtip({ t: o.name, s: ctx.sel >= 0 ? `Against them as ${charName(ctx.sel)}` : "",
+        r: [["Games together", Num(o.games)], [`${ctx.name()}'s win rate`, Percent(rate), rateColour(rate)], ["Record", `${Num(o.wins)} W - ${Num(o.games - o.wins)} L`],
+          ["Last replay together", o.last_played ? `${Day(o.last_played)} (${Ago(o.last_played)})` : "-"]],
+        h: ["Click: the replays of these two", "Right-click: their profile, Steam"] });
+      return `<div class="lrow" data-id="${esc(o.steamid64)}" data-name="${esc(o.name)}" style="grid-template-columns:${tpl};column-gap:${gap}"${tip}>
         <span class="cell">${avatar(o.name, 1.7, o.steamid64)}<span class="ell">${pname(o.name, o.steamid64)}</span></span>
-        <span class="soft num">${Num(o.games)}</span><span class="num" style="color:${rateColour(rate)}">${Percent(rate)}</span><span class="faint num">${esc(Ago(o.last_played))}</span></div>`;
+        <span class="soft num ar">${Num(o.games)}</span><span class="num ar" style="color:${rateColour(rate)}">${Percent(rate)}</span><span class="faint num ar"><span class="agol">${esc(Ago(o.last_played))}</span><span class="agos">${esc(Ago(o.last_played).replace(/ months? ago/, " mo").replace(/ years? ago/, " y").replace(/ days ago/, " d").replace(" h ago", " h"))}</span></span></div>`;
     }).join("") : '<div class="centre faint" style="min-height:8em">No other player here.</div>'}</div>`;
-  bindSort(el, prof.opSort, prof.opDesc, (k, d) => { prof.opSort = k; prof.opDesc = d; profileOpponents(id, pr, sel); }, ["name"]);
+  bindSort(el, prof.opSort, prof.opDesc, (k, d) => { prof.opSort = k; prof.opDesc = d; profileOpponents(ctx); }, ["name"]);
   el.querySelectorAll(".lrow").forEach(r => {
-    r.addEventListener("click", () => go("/replays", { player: id, pname: pr.name, character: sel >= 0 ? sel : "", opponent_name: r.dataset.id }));
-    r.addEventListener("contextmenu", e => { e.preventDefault(); openMenu(e.clientX, e.clientY, playerMenu(r.dataset.id, r.dataset.name, true)); });
+    r.addEventListener("click", () => profileReplays(ctx, { opponent: r.dataset.id, oname: fullName(r.dataset.name, r.dataset.id) }));
+    r.addEventListener("contextmenu", e => { e.preventDefault(); openMenu(e.clientX, e.clientY, playerMenu(r.dataset.id, fullName(r.dataset.name, r.dataset.id), true)); });
   });
+  steamApply(el);
   steamFill(el);
 }
 
 // Their matches, newest first, 30 at a time.
 async function profileHistory(id, pr, sel, cursor, keep) {
   const el = $("#phist");
+  if (!el) return;
   if (!keep) el.innerHTML = `<div class="ttl">Match history${sel >= 0 ? ` <span class="faint">as ${esc(charName(sel))}</span>` : ""}</div><div class="sub">Newest first. Click a name for their profile.</div><div class="scroll" id="phl">${loadingHtml}</div>`;
   const list = $("#phl");
   let d;
   try { d = await api("/api/v2/replays" + qs({ player: id, character: sel >= 0 ? sel : "", limit: 30, sort: "newest", cursor: cursor || "" })); }
   catch (e) { list.innerHTML = failHtml(e); return; }
+  if (!list.isConnected) return;
   const rows = (d.replays || []).map(r => histRow(r, id)).join("");
   const more = d.next_cursor ? `<button class="btn ghost wide" id="phmore">Show more</button>` : "";
   if (!keep) list.innerHTML = rows || '<div class="centre faint" style="min-height:8em">No matches.</div>';
@@ -863,13 +953,14 @@ async function profileHistory(id, pr, sel, cursor, keep) {
   if (more) list.insertAdjacentHTML("beforeend", more);
   const b = $("#phmore");
   if (b) b.onclick = () => { b.disabled = true; b.textContent = "Loading..."; profileHistory(id, pr, sel, d.next_cursor, true); };
+  steamApply(list);
   steamFill(list);
 }
 function histRow(r, id) {
   const me = String(r.p1_steamid64) === id ? 1 : 2, them = 3 - me;
   const won = String(r.winner) === String(me - 1);
   const oid = String(r["p" + them + "_steamid64"]), oname = r["p" + them] || "Offline player";
-  const lv = r["p" + me + "_level"], olv = r["p" + them + "_level"];
+  const olv = r["p" + them + "_level"];
   const w = matchWhen(r);
   const opp = oid === "0" ? `<span class="nm">${esc(oname)}</span>` : `<a class="nm" href="#/player/${esc(oid)}">${pname(oname, oid)}</a>`;
   return `<div class="hrow ${won ? "w" : "l"}">
@@ -880,20 +971,26 @@ function histRow(r, id) {
     <span class="ha"><a class="btn ib sm" href="${playUrl(r.filename)}"${tipAttr(WATCH_TIP)}>${EYE}</a><a class="btn ib sm" href="${downloadUrl(r.filename)}" download${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a></span></div>`;
 }
 
-async function profileRanks(id, sel, best) {
+// Rank over time. Two lines over the same stretches of their games (/history, from the per-day
+// summary): the solid one is the rank of the last ranked game of each stretch (where they
+// stood), the faint one the highest rank seen in that stretch (how high they got).
+async function profileRanks(id, sel, best, first) {
   const el = $("#prank");
   const head = `<div class="ttl">Rank over time <span class="faint">on ${esc(charName(sel))}</span></div><div class="sub">${best === "best" ? "Their highest-ranked character" : best === "most" ? "Their most played character" : "Their rank, oldest to newest"}</div>`;
-  el.innerHTML = head + loadingHtml;
-  let h;
-  try { h = await api(`/api/v2/players/${encodeURIComponent(id)}/history?points=120&character=${sel}${prof.year ? "&year=" + prof.year : ""}`); }
-  catch (e) { el.innerHTML = head + failHtml(e); return; }
+  let h = !prof.year && first && first.character === sel ? first : null;
+  if (!h) {
+    el.innerHTML = head + loadingHtml;
+    try { h = await api(`/api/v2/players/${encodeURIComponent(id)}/history?points=120&character=${sel}${prof.year ? "&year=" + prof.year : ""}`); }
+    catch (e) { el.innerHTML = head + failHtml(e); return; }
+  }
   const years = (h.years || []).slice().sort((a, b) => b.year - a.year);
   el.innerHTML = head + `
     <select id="pyear" style="position:absolute;top:16px;right:20px;width:11em"${tipAttr("One year at a time, with the highest rank of each year")}>
       <option value="">Every year</option>${years.map(y => `<option value="${y.year}"${String(prof.year) === String(y.year) ? " selected" : ""} style="color:${y.best_rank ? rankColour(y.best_rank) : "var(--faint)"}">${y.year}  -  ${y.best_rank ? rankName(y.best_rank) : "no rank"}</option>`).join("")}
     </select>
-    <div class="chart" id="rchart"></div>`;
-  $("#pyear").addEventListener("change", e => { prof.year = e.target.value; profileRanks(id, sel, best); });
+    <div class="chart" id="rchart"></div>
+    <div class="rlegend"><span${tipAttr("The rank of their last ranked game in each stretch of games: where they stood")}><i class="solid"></i>Rank</span><span${tipAttr("The highest rank they reached within each stretch: how high they got")}><i class="ghost"></i>Highest in the stretch</span></div>`;
+  $("#pyear").addEventListener("change", e => { prof.year = e.target.value; profileRanks(id, sel, best, first); });
   rankChart($("#rchart"), h);
 }
 
@@ -933,12 +1030,15 @@ function rankChart(box, h) {
     const r = s.getBoundingClientRect();
     const mx = (e.clientX - r.left) * W / r.width;
     const i = pts.length === 1 ? 0 : Math.round((mx - x0) / (x1 - x0) * (pts.length - 1));
-    if (i < 0 || i >= pts.length) { hov.setAttribute("stroke-opacity", 0); delete s.dataset.tip; return; }
-    const p = pts[i];
+    if (i < 0 || i >= pts.length) { hov.setAttribute("stroke-opacity", 0); delete s.dataset.rtip; return; }
+    const p = pts[i], from = i > 0 ? pts[i - 1].until : h.first;
     hov.setAttribute("x1", X(i)); hov.setAttribute("x2", X(i)); hov.setAttribute("stroke-opacity", .6);
-    s.dataset.tip = `Until ${Day(p.until)}\nRank: ${rankName(p.rank)}\nHighest in this stretch: ${rankName(p.best_rank)}\nRecord ${Num(p.wins)} - ${Num(p.games - p.wins)} (${Percent(p.games ? p.wins / p.games : 0)})`;
+    const wr = p.games ? p.wins / p.games : 0;
+    s.dataset.rtip = JSON.stringify({ t: Day(from) === Day(p.until) ? Day(p.until) : `${Day(from)} - ${Day(p.until)}`,
+      r: [["Rank", rankName(p.rank), rankColour(p.rank)], ["Highest in the stretch", rankName(p.best_rank), rankColour(p.best_rank)],
+        ["Games", Num(p.games)], ["Win rate", Percent(wr), rateColour(wr)]] });
   });
-  s.addEventListener("mouseleave", () => { hov.setAttribute("stroke-opacity", 0); delete s.dataset.tip; });
+  s.addEventListener("mouseleave", () => { hov.setAttribute("stroke-opacity", 0); delete s.dataset.rtip; });
 }
 
 // =============================================================================================
@@ -948,25 +1048,32 @@ async function pageReplays(p) {
   const f = {
     player: p.player || "", pname: p.pname || "", name: p.name || "",
     character: p.character !== undefined && p.character !== "" ? +p.character : -1,
-    opponent_name: p.opponent_name || "", opponent_character: p.opponent_character !== undefined && p.opponent_character !== "" ? +p.opponent_character : -1,
+    // the opponent as an account (a profile's "most played against"): its id filters, its name shows;
+    // an older link put the id in opponent_name
+    opponent: p.opponent || steamOf(p.opponent_name || ""), oname: p.oname || "",
+    opponent_name: steamOf(p.opponent_name || "") ? "" : p.opponent_name || "", opponent_character: p.opponent_character !== undefined && p.opponent_character !== "" ? +p.opponent_character : -1,
     winner: p.winner || "", min_level: +p.min_level || 0, opponent_min_level: +p.opponent_min_level || 0,
     from: p.from || "", to: p.to || "", sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0) };
-  const state = () => ({ player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent_name: f.opponent_name,
+  const state = () => ({ player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent: f.opponent, oname: f.oname, opponent_name: f.opponent_name,
     opponent_character: f.opponent_character >= 0 ? f.opponent_character : "", winner: f.winner, min_level: f.min_level || "",
     opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "uploaded" ? "" : f.sort });
   const set = ch => go("/replays", { ...state(), page: "", ...ch });
   const extra = [f.winner, f.min_level, f.opponent_min_level, f.from || f.to].filter(Boolean).length;
   const leftName = f.character >= 0 ? charName(f.character) : f.pname || f.name || "the left side";
-  const rightName = f.opponent_character >= 0 ? charName(f.opponent_character) : f.opponent_name || "the right side";
+  const rightName = f.opponent_character >= 0 ? charName(f.opponent_character) : f.oname || f.opponent_name || "the right side";
+  // A chosen account: its name (never the bare Steam ID), the filter underneath is the ID.
+  const who = (id, name, x, tip) => `<span class="pick acct" style="width:220px;color:var(--accent-hover);justify-content:space-between;cursor:default"${tipAttr(tip)}>
+    <span class="ell" data-acct="${esc(id)}">${name ? pname(name, id) : '<span class="faint">...</span>'}</span><button class="btn ghost" id="${x}" style="height:26px;padding:0 8px"${tipAttr("Any player")}>x</button></span>`;
   view().innerHTML = `
     <div class="panelbox">
       <div class="fields">
         <div class="field"><span class="cap small">PLAYER</span>${f.player
-          ? `<span class="pick" style="width:220px;color:var(--accent-hover);justify-content:space-between;cursor:default">${esc(f.pname || f.player)}<button class="btn ghost" id="rpx" style="height:26px;padding:0 8px"${tipAttr("Any player")}>x</button></span>`
+          ? who(f.player, f.pname && f.pname !== f.player ? f.pname : "", "rpx", "Steam ID " + f.player)
           : `<input type="search" id="rpn" value="${esc(f.name)}" placeholder="Any player" style="width:220px">`}</div>
         <div class="field"><span class="cap small">CHARACTER</span>${charPick("rpc", f.character, "Any character", 11.3)}</div>
         <div class="field blank"><span class="cap small">.</span><span class="vs-txt">vs</span></div>
-        <div class="field"><span class="cap small">OPPONENT</span><input type="search" id="ron" value="${esc(f.opponent_name)}" placeholder="Any player" style="width:220px"></div>
+        <div class="field"><span class="cap small">OPPONENT</span>${f.opponent ? who(f.opponent, f.oname, "rox", "Steam ID " + f.opponent)
+          : `<input type="search" id="ron" value="${esc(f.opponent_name)}" placeholder="Any player" style="width:220px">`}</div>
         <div class="field"><span class="cap small">CHARACTER</span>${charPick("roc", f.opponent_character, "Any character", 11.3)}</div>
         <div class="field blank"><span class="cap small">.</span><button class="btn" id="rfb" style="${extra ? "color:var(--accent-hover)" : ""}">
           <svg viewBox="0 0 14 14" width="14" height="14"><path d="M0 1h14L8.5 7.5V13l-3-1.5V7.5z" fill="currentColor"/></svg>Filters${extra ? ` (${extra})` : ""}</button></div>
@@ -1005,11 +1112,21 @@ async function pageReplays(p) {
       set({ from: a, to: b });
     }));
   });
-  const run = () => set({ name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron").value.trim() });
+  const run = () => set({ name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name });
   $("#rgo").addEventListener("click", run);
   if ($("#rpn")) $("#rpn").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
-  $("#ron").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+  if ($("#ron")) $("#ron").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
   if ($("#rpx")) $("#rpx").addEventListener("click", () => set({ player: "", pname: "" }));
+  if ($("#rox")) $("#rox").addEventListener("click", () => set({ opponent: "", oname: "" }));
+  // a link without the name (or an old one): the name from the database, then Steam's full one
+  view().querySelectorAll("[data-acct]").forEach(async el => {
+    const id = el.dataset.acct;
+    if (!el.querySelector("[data-sname]")) {
+      try { const pl = await api("/api/v2/players/" + encodeURIComponent(id)); if (el.isConnected) el.innerHTML = pname(pl.name, id); }
+      catch (e) { if (el.isConnected) el.textContent = id; return; }
+    }
+    steamApply(el.parentElement); steamFill(el.parentElement);
+  });
   bindCharPick("rpc", c => set({ character: c >= 0 ? c : "" }));
   bindCharPick("roc", c => set({ opponent_character: c >= 0 ? c : "" }));
   $("#rsort").addEventListener("change", e => set({ sort: e.target.value === "uploaded" ? "" : e.target.value }));
@@ -1018,8 +1135,7 @@ async function pageReplays(p) {
   if (f.page) q.offset = f.page * LIMIT;
   if (f.player) q.player = f.player; else if (f.name.length >= 2) q.name = f.name;
   if (f.character >= 0) q.character = f.character;
-  const osteam = steamOf(f.opponent_name);
-  if (osteam) q.opponent = osteam; else if (f.opponent_name.length >= 2) q.opponent_name = f.opponent_name;
+  if (f.opponent) q.opponent = f.opponent; else if (f.opponent_name.length >= 2) q.opponent_name = f.opponent_name;
   if (f.opponent_character >= 0) q.opponent_character = f.opponent_character;
   if (f.winner) q.result = f.winner;
   if (f.min_level) q.min_level = f.min_level;
