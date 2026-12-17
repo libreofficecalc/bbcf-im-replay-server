@@ -76,6 +76,72 @@ def _ask(sid):
     return (name.group(1)[:64], h.group(1) if h else None, json.dumps(aliases, ensure_ascii=False), 1)
 
 
+# Steam is asked in the background, never while a request waits: a request answers from the table
+# at once and lists the rest as "pending"; one thread per worker process asks Steam for them
+# (FETCH_PER_CALL at a time, within the per-minute budget) and stores the answers, and the page's
+# next ask finds them. Before 2026-12-17 the request itself asked Steam (up to 8 profiles, two
+# Steam requests each, 5 s timeout): 1-5 s per call while holding one of the server's workers.
+_queue = []          # Steam IDs (strings) waiting, oldest first
+_queued = set()
+_wake = threading.Event()
+_thread = None
+
+
+def queue(ids):
+    """Ask Steam for these accounts soon (in the background)."""
+    global _thread
+    with _lock:
+        for x in ids:
+            if ID.match(x) and x not in _queued and len(_queue) < 5000:
+                _queue.append(x); _queued.add(x)
+        if _thread is None or not _thread.is_alive():
+            _thread = threading.Thread(target=_worker, name="steam_profiles", daemon=True)
+            _thread.start()
+    _wake.set()
+
+
+def _store(rows):
+    import mariadb
+    from credentials.config import Config
+    conn = mariadb.connect(host=Config.DB_HOST, port=getattr(Config, "DB_PORT", 3306), user=Config.DB_USER,
+                           password=Config.DB_PASSWORD, database=Config.DATABASE, autocommit=True)
+    try:
+        cur = conn.cursor()
+        for sid, (name, avatar, aliases, ok) in rows:
+            cur.execute("INSERT INTO steam_profiles (steamid64, name, avatar, aliases, ok, fetched) VALUES (?, ?, ?, ?, ?, ?) "
+                        "ON DUPLICATE KEY UPDATE name = VALUES(name), avatar = VALUES(avatar), aliases = VALUES(aliases), "
+                        "ok = VALUES(ok), fetched = VALUES(fetched)", (int(sid), name, avatar, aliases, ok, datetime.utcnow()))
+    finally:
+        conn.close()
+
+
+def _worker():
+    while True:
+        _wake.wait(30)
+        _wake.clear()
+        while True:
+            with _lock:
+                batch = _queue[:FETCH_PER_CALL]
+            if not batch:
+                break
+            n = _budget(len(batch))
+            if n == 0:
+                time.sleep(2)
+                continue
+            batch = batch[:n]
+            got = [(sid, ans) for sid, ans in zip(batch, _pool.map(_ask, batch)) if ans is not None]
+            try:
+                if got:
+                    _store(got)
+            except Exception as e:
+                print("steam_profiles: not stored:", e)
+            with _lock:
+                for sid in batch:
+                    if sid in _queued:
+                        _queued.discard(sid)
+                        _queue.remove(sid)
+
+
 @steam.route("/api/v2/steam")
 def profiles():
     ids = [x for x in (request.args.get("ids") or "").split(",") if x]
@@ -88,23 +154,14 @@ def profiles():
         cur.execute("SELECT steamid64, name, avatar, ok, fetched, aliases FROM steam_profiles WHERE steamid64 IN (%s)"
                     % ",".join("?" * len(ids)), [int(x) for x in ids])
         known = {str(r[0]): r for r in cur.fetchall()}
-        now = datetime.utcnow()
-        stale = [x for x in ids if x not in known or now - known[x][4] > (FRESH if known[x][3] else RETRY_MISSING)]
-        ask = stale[:_budget(min(len(stale), FETCH_PER_CALL))]
-        got = dict(zip(ask, _pool.map(_ask, ask))) if ask else {}
-        for sid, ans in got.items():
-            if ans is None:
-                continue
-            name, avatar, aliases, ok = ans
-            cur.execute("INSERT INTO steam_profiles (steamid64, name, avatar, aliases, ok, fetched) VALUES (?, ?, ?, ?, ?, ?) "
-                        "ON DUPLICATE KEY UPDATE name = VALUES(name), avatar = VALUES(avatar), aliases = VALUES(aliases), "
-                        "ok = VALUES(ok), fetched = VALUES(fetched)", (int(sid), name, avatar, aliases, ok, now))
-            known[sid] = (int(sid), name, avatar, ok, now, aliases)
-        conn.commit()
     finally:
         conn.close()
+    now = datetime.utcnow()
+    stale = [x for x in ids if x not in known or now - known[x][4] > (FRESH if known[x][3] else RETRY_MISSING)]
+    queue(stale)
     out = {sid: {"name": r[1], "avatar": r[2], "aliases": json.loads(r[5]) if r[5] else []} for sid, r in known.items() if r[3]}
-    pending = [x for x in stale if x not in got or got[x] is None]
+    # pending: not known yet (a stale one is answered with what is stored and refreshed quietly)
+    pending = [x for x in stale if x not in known]
     resp = jsonify({"profiles": out, "pending": pending})
     resp.headers["Cache-Control"] = "public, max-age=%d" % (5 if pending else 3600)
     return resp

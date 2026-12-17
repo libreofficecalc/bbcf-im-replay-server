@@ -69,7 +69,7 @@ def close_connections(_error):
             pass
 
 
-@api_v2.errorhandler(mariadb.Error)
+@api_v2.app_errorhandler(mariadb.Error)   # every blueprint (stats.py, steam_profiles.py too): a timeout is a 503, not a 500
 def database_error(e):
     if getattr(e, "errno", None) == 1969:   # max_statement_time exceeded
         return jsonify({"error": "this search takes too long: add a player or a character"}), 503
@@ -302,7 +302,27 @@ def replays():
     more = len(rows) > limit
     rows = rows[:limit]
     out = {"replays": [row_out(r) for r in rows], "next_cursor": encode_cursor(rows[-1], sort_col) if more and rows else None}
-    if want_count:
+    simple = player is not None and side == "any" and name_ids is None and opp_name_ids is None and result == "any" \
+        and winner is None and p1c is None and p2c is None and recorder is None \
+        and all(v is None for v in (min_level, max_level, opp_min_level, opp_max_level, date_from, date_to, up_from, up_to)) \
+        and not (opponent is not None and opp_char is not None)
+    if want_count and simple:
+        # A player's games (on a character, against a character or against one account) are in
+        # the summaries already: no second pass over their index range, which on a cold cache
+        # costs as much as the page itself (the profile's matchup and opponent links ask this).
+        if opponent is not None:
+            sql, v = "SELECT SUM(games) FROM player_opponents WHERE steamid64 = ? AND opp_steamid64 = ?", [player, opponent]
+        elif opp_char is not None:
+            sql, v = "SELECT SUM(games) FROM player_matchups WHERE steamid64 = ? AND opp_toon = ?", [player, opp_char]
+        else:
+            sql, v = "SELECT SUM(replays) FROM player_characters WHERE steamid64 = ?", [player]
+        if character is not None:
+            sql += " AND toon = ?"; v.append(character)
+        cur.execute(sql, v)
+        total = int(list(cur.fetchone().values())[0] or 0)
+        out["count"] = min(total, COUNT_CAP)
+        out["count_capped"] = total > COUNT_CAP
+    elif want_count:
         # One UNION (not a sum of the two sides): a mirror match must count once.
         cparts, cparams = [], []
         for me in sides:
@@ -495,6 +515,18 @@ def record_summaries(cur, m):
             cur.execute("INSERT INTO player_opponents (steamid64, toon, opp_steamid64, games, wins, last_played) VALUES (?, ?, ?, 1, ?, ?) "
                         "ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), last_played = GREATEST(last_played, VALUES(last_played))",
                         (sid, m[f"p{side}_toon"], opp, won, when))
+        # rank and results per day (migration 011): the profile's rank chart and "first reached"
+        if when:
+            at = when if level is not None else None
+            cur.execute("INSERT INTO player_rank_days (steamid64, toon, day, games, wins, last_level, last_at, max_level, max_level_at) "
+                        "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), "
+                        # in this order: each one reads the columns after it as they were
+                        "last_level = IF(VALUES(last_level) IS NOT NULL AND (last_at IS NULL OR VALUES(last_at) >= last_at), VALUES(last_level), last_level), "
+                        "last_at = IF(VALUES(last_level) IS NOT NULL AND (last_at IS NULL OR VALUES(last_at) >= last_at), VALUES(last_at), last_at), "
+                        "max_level_at = IF(VALUES(max_level) IS NULL, max_level_at, IF(max_level IS NULL OR VALUES(max_level) > max_level, VALUES(max_level_at), "
+                        "IF(VALUES(max_level) = max_level, LEAST(max_level_at, VALUES(max_level_at)), max_level_at))), "
+                        "max_level = IF(VALUES(max_level) IS NULL, max_level, GREATEST(COALESCE(max_level, 0), VALUES(max_level)))",
+                        (sid, m[f"p{side}_toon"], when.date(), won, level, at, level, at))
         if m.get("recorder_tz") is not None and when and (opp != sid or side == 1):
             cur.execute("INSERT INTO player_hours (steamid64, toon, hour, games) VALUES (?, ?, ?, 1) "
                         "ON DUPLICATE KEY UPDATE games = games + 1", (sid, m[f"p{side}_toon"], when.hour))

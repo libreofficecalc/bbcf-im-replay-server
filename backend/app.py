@@ -18,6 +18,7 @@ from flask_limiter.util import get_remote_address
 from pathlib import Path
 import gzip
 import re
+import time
 
 
 app = Flask(__name__)
@@ -51,14 +52,24 @@ from steam_profiles import steam
 app.register_blueprint(steam)
 
 
+@app.before_request
+def api_clock():
+    if request.path.startswith("/api/v2/"):
+        request.environ["api_started"] = time.perf_counter()
+
+
 @app.after_request
 def api_cache(resp):
     """GET answers of /api/v2 without their own Cache-Control: a replay search may be reused for a
     minute (new uploads keep coming), everything else (players, profiles, leaderboards) for five.
-    Going back, reopening a page or a second tab then costs the database nothing."""
+    Going back, reopening a page or a second tab then costs the database nothing.
+    Server-Timing: how long the server took (the browser's network panel shows it per call)."""
     if request.method == "GET" and resp.status_code == 200 and request.path.startswith("/api/v2/") \
             and "Cache-Control" not in resp.headers:
         resp.headers["Cache-Control"] = "public, max-age=%d" % (60 if request.path.startswith("/api/v2/replays") else 300)
+    started = request.environ.get("api_started")
+    if started is not None:
+        resp.headers["Server-Timing"] = "app;dur=%.1f" % ((time.perf_counter() - started) * 1000)
     return resp
 limiter.limit("120 per minute")(steam)   # a page asks for its players' names and avatars, then the ones still pending
 

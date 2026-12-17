@@ -121,6 +121,40 @@ time): 383 s for both. Online (the replays are only read).
 Speed on the local copy, warm cache: 15-45 ms per profile (all characters or one), the largest
 accounts (12,500 replays) included; the first hit on a cold cache up to ~1 s.
 
+### Faster profile (2026-12-17, migration 011)
+
+Measured end to end with headless Edge (DevTools network timing, browser cache off) on the local
+copy, whose disk is slow when cold (~50-350 ms per random page read under load; the server's SSD
+is far faster, so cold numbers there are smaller, but the shape is the same):
+
+| | before | after |
+|---|---|---|
+| calls to open a profile | 6-14 (profile, history, replays, Steam names x3-10) | 1 on first paint (profile), +1 match history when it comes into view, Steam names only for the ones not stored yet |
+| cold: profile + rank chart | 0.95 s + 2.5 s (history read the replay indexes) | 0.64 s server, both in one answer |
+| cold: Steam names | 1-10 s per call (the request itself asked Steam) | < 0.1 s (stored ones answered at once; Steam asked in the background) |
+| cold: match history (30) | 5.3 s, 503 "could not load" | 4.0 s (30 row reads; lazy, below the fold) |
+| cold: a matchup's replays | 5.0 s, 503 | count from the summaries; a 503 is asked again (twice) and the retry, now cached, answers |
+| warm page ready | 0.65-0.85 s, 6 calls | 0.8 s, 3 calls |
+
+What changed:
+- `migrations/011_player_rank_days.sql` (undo: `undo_011.sql`): `player_rank_days` (account,
+  character, UTC day: games, wins, last rank of the day and when, highest rank of the day and the
+  first time at it), 356k rows / 18 MB, filled from the covering player indexes (24 min on the
+  local copy under load) and kept current by `record_summaries`. `/history` and "first reached"
+  read it instead of a player's whole range of the replay indexes.
+- `/profile` also returns `rank_history` (the chart of the chosen / highest-ranked / most played
+  character, same format as `/history`) and `steam` (stored Steam names and avatars of the player
+  and the opponents listed).
+- The rank standing ("Top 3% of ...") comes from per-rank counts worked out at most every 10 minutes
+  per worker, not a 61k-row pass per profile.
+- `/api/v2/steam` never waits for Steam: unknown accounts are "pending" and one background thread
+  per worker asks Steam within the same per-minute budget.
+- `/api/v2/replays?count=1` for a player alone, on a character, against a character or against
+  one account takes the count from the summaries instead of a second pass over the replays.
+- A database timeout is a 503 on every blueprint (was a 500 outside `api_v2`). The website and the
+  mod ask again twice on a 503.
+- `Server-Timing: app;dur=<ms>` on every `/api/v2` answer.
+
 ## Rollout
 
 `deploy/README.md`: `deploy/make_package.sh` builds one archive; on the server `sudo bash

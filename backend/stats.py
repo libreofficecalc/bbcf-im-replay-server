@@ -14,11 +14,13 @@ games they are from; leaderboards sort by a confidence-adjusted rate (the lower 
 interval) so that 3 wins out of 3 does not beat 70 out of 100.
 """
 import json
+import threading
 from datetime import datetime, timedelta
 from flask import Blueprint, request, jsonify, abort
 import mariadb
 
 from api_v2 import connect, arg_int
+from steam_profiles import queue as steam_queue, FRESH, RETRY_MISSING
 
 stats = Blueprint("stats", __name__)
 
@@ -274,43 +276,64 @@ def player_matchups(steamid):
 
 @stats.route("/api/v2/players/<int:steamid>/history")
 def player_history(steamid):
-    """How a player's rank and results moved over their replays: up to <points> points (default
-    120), each the last rank seen, the highest rank in that slice of time, and its games/wins.
-    character optional; year optional (only that year's replays). Also every year they played,
-    with the highest and last rank of that year. Reads only the player index (steam id,
-    character, date, levels, winner)."""
+    """How a player's rank and results moved: up to <points> points (default 120), each the last
+    rank seen, the highest rank in that stretch of time, and its games/wins. character optional;
+    year optional (only that year). Also every year they played, with the highest and last rank of
+    that year. Reads the per-day summary (migration 011): a few hundred rows at most."""
     character = arg_int("character", 0, CHARACTERS - 1)
     points = min(arg_int("points", 10) or 120, 400)
     year = arg_int("year", 2000, 2100)
     cur = connect().cursor()
-    parts = []; args = []
-    for side, other in ((1, 2), (2, 1)):
-        where = f"p{side}_steamid64 = ?" + (f" AND p{side}_toon = ?" if character is not None else "")
-        parts.append(f"SELECT datetime_ dt, p{side}_toon toon, p{side}_level lvl, IF(winner = {side - 1}, 1, 0) won "
-                     f"FROM replay_metadata FORCE INDEX (idx_p{side}_player) WHERE {where}")
-        args += [steamid] + ([character] if character is not None else [])
-    cur.execute(" UNION ALL ".join(parts) + " ORDER BY dt", args)
-    games = [g for g in cur.fetchall() if g[0] is not None]
+    return jsonify(rank_history(cur, steamid, character, points, year))
+
+
+def rank_history(cur, steamid, character, points=120, year=None):
+    """/history's answer, from player_rank_days. A point is a stretch of days holding about
+    games / points games: "rank" is the rank of its last ranked game (the chart's main line),
+    "best_rank" the highest rank seen in it (the chart's faint line)."""
+    where, args = "steamid64 = ?", [steamid]
+    if character is not None:
+        where += " AND toon = ?"; args.append(character)
+    cur.execute(f"SELECT day, games, wins, last_level, last_at, max_level FROM player_rank_days WHERE {where} ORDER BY day", args)
+    per_day = {}
+    for d, g, w, ll, la, ml in cur.fetchall():
+        x = per_day.setdefault(d, [d, 0, 0, None, None, None])   # day, games, wins, last level, its time, best
+        x[1] += g; x[2] += w
+        if ll is not None and (x[4] is None or la > x[4]):
+            x[3], x[4] = ll, la
+        if ml is not None:
+            x[5] = max(x[5] or 0, ml)
+    days = [per_day[d] for d in sorted(per_day)]
     years = {}
-    for dt, toon, lvl, won in games:
-        y = years.setdefault(dt.year, {"year": dt.year, "games": 0, "wins": 0, "best_rank": None, "last_rank": None})
-        y["games"] += 1; y["wins"] += won
-        if lvl is not None:
-            y["best_rank"] = max(y["best_rank"] or 0, lvl); y["last_rank"] = lvl
+    for d, g, w, ll, _, ml in days:
+        y = years.setdefault(d.year, {"year": d.year, "games": 0, "wins": 0, "best_rank": None, "last_rank": None})
+        y["games"] += g; y["wins"] += w
+        if ml is not None:
+            y["best_rank"] = max(y["best_rank"] or 0, ml)
+        if ll is not None:
+            y["last_rank"] = ll
     if year is not None:
-        games = [g for g in games if g[0].year == year]
+        days = [x for x in days if x[0].year == year]
     out_years = [years[k] for k in sorted(years)]
-    if not games:
-        return jsonify({"steamid64": str(steamid), "games": 0, "points": [], "years": out_years})
-    per = max(1, -(-len(games) // points))
-    out = []
-    for i in range(0, len(games), per):
-        chunk = games[i:i + per]
-        lv = [g[2] for g in chunk if g[2] is not None]
-        out.append({"until": chunk[-1][0].isoformat(sep=" "), "games": len(chunk), "wins": sum(g[3] for g in chunk),
-                    "rank": lv[-1] if lv else None, "best_rank": max(lv) if lv else None})
-    return jsonify({"steamid64": str(steamid), "games": len(games), "first": games[0][0].isoformat(sep=" "),
-                    "points": out, "years": out_years})
+    total = sum(x[1] for x in days)
+    if not total:
+        return {"steamid64": str(steamid), "games": 0, "points": [], "years": out_years}
+    per = max(1, -(-total // points))
+    out, chunk, acc = [], [], 0
+    for i, x in enumerate(days):
+        chunk.append(x); acc += x[1]
+        if acc >= per or i == len(days) - 1:
+            if acc < per and out and acc * 3 < per:   # a short last stretch joins the one before
+                prev = out.pop()
+                chunk = prev["_days"] + chunk; acc += prev["games"]
+            lv = [c[3] for c in chunk if c[3] is not None]
+            best = [c[5] for c in chunk if c[5] is not None]
+            out.append({"until": chunk[-1][0].isoformat(), "games": acc, "wins": sum(c[2] for c in chunk),
+                        "rank": lv[-1] if lv else None, "best_rank": max(best) if best else None, "_days": chunk})
+            chunk, acc = [], 0
+    for o in out:
+        del o["_days"]
+    return {"steamid64": str(steamid), "games": total, "first": days[0][0].isoformat(), "points": out, "years": out_years}
 
 
 # ---- leaderboards ---------------------------------------------------------------------------
@@ -381,17 +404,56 @@ def capabilities():
     return jsonify({"player_profile": 1})
 
 
+# How many players reached each highest rank, overall and per character: one pass over
+# player_characters (61k rows, ~50 ms) at most every RANKS_MINUTES per worker process, instead of
+# on every profile. {None: {level: players}, character: {level: players}}
+RANKS_MINUTES = 10
+_ranks = {"made": None, "by": {}}
+_ranks_lock = threading.Lock()
+
+
+def rank_counts(cur):
+    with _ranks_lock:
+        if _ranks["made"] and datetime.utcnow() - _ranks["made"] < timedelta(minutes=RANKS_MINUTES):
+            return _ranks["by"]
+    by = {None: {}}
+    cur.execute("SELECT toon, max_level, COUNT(*) FROM player_characters WHERE max_level > 0 GROUP BY toon, max_level")
+    for t, lv, n in cur.fetchall():
+        by.setdefault(t, {})[lv] = n
+    cur.execute("SELECT m, COUNT(*) FROM (SELECT MAX(max_level) m FROM player_characters WHERE max_level > 0 GROUP BY steamid64) s GROUP BY m")
+    for lv, n in cur.fetchall():
+        by[None][lv] = n
+    with _ranks_lock:
+        _ranks["made"], _ranks["by"] = datetime.utcnow(), by
+    return by
+
+
 def standing_of(cur, level, character=None):
     """How a highest rank compares: ranked players (on the character, or their best character),
     how many reached a higher one, how many the same."""
-    if character is None:
-        cur.execute("SELECT COUNT(*), SUM(m > ?), SUM(m = ?) FROM (SELECT MAX(max_level) m FROM player_characters "
-                    "WHERE max_level IS NOT NULL GROUP BY steamid64) s", (level, level))
-    else:
-        cur.execute("SELECT COUNT(*), SUM(max_level > ?), SUM(max_level = ?) FROM player_characters "
-                    "WHERE toon = ? AND max_level IS NOT NULL", (level, level, character))
-    total, higher, same = cur.fetchone()
-    return {"ranked_players": int(total or 0), "higher": int(higher or 0), "same": int(same or 0)}
+    counts = rank_counts(cur).get(character, {})
+    return {"ranked_players": sum(counts.values()), "higher": sum(n for lv, n in counts.items() if lv > level),
+            "same": counts.get(level, 0)}
+
+
+def known_steam(cur, ids):
+    """Steam names and avatars already stored (steam_profiles, migration 007) for these accounts:
+    sent with the profile, so the page does not have to ask for them one call later. The ones not
+    stored yet are fetched in the background (steam_profiles.queue) for the page's next ask."""
+    ids = [int(i) for i in dict.fromkeys(ids) if i]
+    if not ids:
+        return {}
+    cur.execute("SELECT steamid64, name, avatar, aliases, ok, fetched FROM steam_profiles WHERE steamid64 IN (%s)" % ",".join("?" * len(ids)), ids)
+    out, have, now = {}, set(), datetime.utcnow()
+    for sid, name, avatar, aliases, ok, fetched in cur.fetchall():
+        if ok and now - fetched <= FRESH:
+            have.add(sid)
+        elif not ok and now - fetched <= RETRY_MISSING:
+            have.add(sid)
+        if ok:
+            out[str(sid)] = {"name": name, "avatar": avatar, "aliases": json.loads(aliases) if aliases else []}
+    steam_queue([str(i) for i in ids if i not in have])
+    return out
 
 
 @stats.route("/api/v2/players/<int:steamid>/profile")
@@ -420,21 +482,13 @@ def player_profile(steamid):
                 "WHERE steamid64 = ? ORDER BY replays DESC", (steamid,))
     chars = [{"character": t, "games": g, "wins": w, "max_level": ml or None, "last_level": ll or None,
               "last_played": iso(lp), "max_level_reached": None} for t, g, w, ml, ll, lp in cur.fetchall()]
-    # When each highest rank was first reached: the player's own index rows (covering), one
-    # range per character that has a rank.
+    # When each highest rank was first reached: the first day (migration 011) at that rank.
     ranked = [c for c in chars if c["max_level"]]
     if ranked:
-        first = {}
-        for side in (1, 2):
-            cond = " OR ".join([f"(p{side}_toon = ? AND p{side}_level = ?)"] * len(ranked))
-            args = [steamid]
-            for c in ranked:
-                args += [c["character"], c["max_level"]]
-            cur.execute(f"SELECT p{side}_toon, MIN(datetime_) FROM replay_metadata FORCE INDEX (idx_p{side}_player) "
-                        f"WHERE p{side}_steamid64 = ? AND ({cond}) GROUP BY p{side}_toon", args)
-            for t, d in cur.fetchall():
-                if d and (t not in first or d < first[t]):
-                    first[t] = d
+        cur.execute("SELECT d.toon, MIN(d.max_level_at) FROM player_rank_days d JOIN player_characters c "
+                    "ON c.steamid64 = d.steamid64 AND c.toon = d.toon AND d.max_level = c.max_level "
+                    "WHERE d.steamid64 = ? GROUP BY d.toon", (steamid,))
+        first = dict(cur.fetchall())
         for c in ranked:
             c["max_level_reached"] = iso(first.get(c["character"]))
 
@@ -481,7 +535,17 @@ def player_profile(steamid):
     cur.execute("SELECT tz FROM recorder_tz WHERE recorder_steamid64 = ?", (steamid,))
     tz = cur.fetchone()
 
-    return jsonify({
+    # The rank chart's character (the one chosen, else the highest ranked, else the most played)
+    # and its points, so the page draws it without another call; other years or characters: /history.
+    chart_char = character if character is not None else best["character"] if best else chars[0]["character"] if chars else None
+    extra = {}
+    if chart_char is not None:
+        extra["rank_history"] = {"character": chart_char, "why": "chosen" if character is not None else "best" if best else "most",
+                                 **rank_history(cur, steamid, chart_char)}
+    # Steam names and avatars of everyone on the page that the server already knows.
+    extra["steam"] = known_steam(cur, [steamid] + [int(o["steamid64"]) for o in opponents])
+
+    return jsonify({**extra,
         "steamid64": str(steamid), "name": name, "names": names, "replays": replays, "uploads": uploads,
         "last_played": iso(last_played), "character": character, "games": games, "wins": wins,
         "characters": chars,
