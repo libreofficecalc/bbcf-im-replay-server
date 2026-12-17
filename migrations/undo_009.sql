@@ -1,0 +1,8 @@
+-- Undo 009_replay_header.sql.
+ALTER TABLE replay_metadata
+  DROP COLUMN IF EXISTS stage, DROP COLUMN IF EXISTS bgm, DROP COLUMN IF EXISTS rounds_to_win,
+  DROP COLUMN IF EXISTS round_time, DROP COLUMN IF EXISTS netplay,
+  DROP COLUMN IF EXISTS p1_color, DROP COLUMN IF EXISTS p2_color,
+  DROP COLUMN IF EXISTS p1_flags, DROP COLUMN IF EXISTS p2_flags,
+  DROP COLUMN IF EXISTS rounds_played, DROP COLUMN IF EXISTS round_winners,
+  DROP COLUMN IF EXISTS round_frames, DROP COLUMN IF EXISTS match_frames;
