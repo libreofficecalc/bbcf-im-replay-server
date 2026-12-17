@@ -489,6 +489,15 @@ def record_summaries(cur, m):
                     "ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), ranked_games = ranked_games + VALUES(ranked_games), "
                     "ranked_wins = ranked_wins + VALUES(ranked_wins), last_played = GREATEST(last_played, VALUES(last_played))",
                     (sid, m[f"p{side}_toon"], m[f"p{3 - side}_toon"], won, ranked, won * ranked, when))
+        # profile pages (migration 010): the opponent's account, and the hour when the UTC time is known
+        opp = m[f"p{3 - side}_steamid64"]
+        if opp and opp != sid:
+            cur.execute("INSERT INTO player_opponents (steamid64, toon, opp_steamid64, games, wins, last_played) VALUES (?, ?, ?, 1, ?, ?) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), last_played = GREATEST(last_played, VALUES(last_played))",
+                        (sid, m[f"p{side}_toon"], opp, won, when))
+        if m.get("recorder_tz") is not None and when and (opp != sid or side == 1):
+            cur.execute("INSERT INTO player_hours (steamid64, toon, hour, games) VALUES (?, ?, ?, 1) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1", (sid, m[f"p{side}_toon"], when.hour))
     # the player who uploaded it (migration 006): their row was just written above when they played in it
     if m.get("recorder_steamid64"):
         cur.execute("UPDATE players SET uploads = uploads + 1 WHERE steamid64 = ?", (m["recorder_steamid64"],))

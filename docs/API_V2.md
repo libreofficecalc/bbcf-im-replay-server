@@ -95,6 +95,32 @@ the same questions. Rate limiting stays as it is (30 per minute per address).
   autocommit): that transaction holds the table's metadata lock until the process ends, and a
   schema change waiting on it makes every later query wait too. Now autocommit and always closed.
 
+## Player profile (2026-12-17, migration 010)
+
+`GET /api/v2/players/<steamid>/profile[?character=c][&opponents=n]`: everything the player page
+shows in one answer: names, games and win rate (on the character when one is given), every
+character with its highest rank (the ranked level from the replays) and when it was first reached,
+the highest rank overall with how many ranked players reached a higher one, the record against
+each character (all games and ranked games), best and worst matchup (at least 20 games, 5 when
+fewer than two matchups reach 20), the players met most (first 100 by games, max 300) and games
+by hour of the day in UTC with the player's own UTC offset when they uploaded replays themselves.
+The match history is `/api/v2/replays?player=<id>[&character=c]&sort=newest`.
+
+`GET /api/v2/capabilities`: `{"player_profile": 1}`. The mod asks it before using the profile;
+a server without it answers 404 and the mod keeps its older profile.
+
+`migrations/010_player_profile.sql` (undo: `undo_010.sql`): two summary tables, filled once from
+the replays and kept current by every upload (`record_summaries`):
+- `player_opponents` (account, character, opponent account: games, wins, last played): 376k rows,
+  ~27 MB on disk. Matches between two Steam accounts only, never an account against itself.
+- `player_hours` (account, character, UTC hour: games): 161k rows, ~13 MB on disk. Only matches
+  whose UTC time is known (`recorder_tz` set, migration 006).
+Fill on the local copy (1.46 M replays, 1 GB cache, another job writing the table at the same
+time): 383 s for both. Online (the replays are only read).
+
+Speed on the local copy, warm cache: 15-45 ms per profile (all characters or one), the largest
+accounts (12,500 replays) included; the first hit on a cold cache up to ~1 s.
+
 ## Rollout
 
 `deploy/README.md`: `deploy/make_package.sh` builds one archive; on the server `sudo bash

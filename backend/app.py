@@ -184,6 +184,7 @@ def db_insert(replay_metadata):
                                 print("utc_match_time:", e)
                                 utc, tz = clock, None
                         replay_metadata['date1'] = utc   # the summaries (months, last played) count UTC too
+                        replay_metadata['recorder_tz'] = tz   # None: date1 is the recorder's clock (no hour of the day for profiles)
                         new_row = ReplayOrm(
                                 datetime_ = utc,
                                 datetime_recorder = clock,

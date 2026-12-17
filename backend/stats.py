@@ -365,3 +365,131 @@ def leaderboard():
         r["steamid64"] = str(r["steamid64"])
     return jsonify({"character": character, "opponent": opponent, "min_games": min_games, "ranked_only": ranked,
                     "total": total, "players": out})
+
+
+# ---- player profile (migration 010) ---------------------------------------------------------
+
+# Best and worst matchup: only opponents with at least this many games, so that 2 wins out of 2
+# is not a "best matchup"; when fewer than two matchups reach it (a newer player), the lower one.
+MATCHUP_MIN_GAMES = (20, 5)
+
+
+@stats.route("/api/v2/capabilities")
+def capabilities():
+    """What this server answers beyond the first API v2. Clients (the mod) ask this before using
+    a newer endpoint: a server without it answers 404, and the feature stays hidden there."""
+    return jsonify({"player_profile": 1})
+
+
+def standing_of(cur, level, character=None):
+    """How a highest rank compares: ranked players (on the character, or their best character),
+    how many reached a higher one, how many the same."""
+    if character is None:
+        cur.execute("SELECT COUNT(*), SUM(m > ?), SUM(m = ?) FROM (SELECT MAX(max_level) m FROM player_characters "
+                    "WHERE max_level IS NOT NULL GROUP BY steamid64) s", (level, level))
+    else:
+        cur.execute("SELECT COUNT(*), SUM(max_level > ?), SUM(max_level = ?) FROM player_characters "
+                    "WHERE toon = ? AND max_level IS NOT NULL", (level, level, character))
+    total, higher, same = cur.fetchone()
+    return {"ranked_players": int(total or 0), "higher": int(higher or 0), "same": int(same or 0)}
+
+
+@stats.route("/api/v2/players/<int:steamid>/profile")
+def player_profile(steamid):
+    """Everything a player page shows, in one answer: who they are (names, highest rank, games,
+    win rate), every character they play with its highest rank and when they first reached it,
+    their record against each character (with the best and worst), the players they met most,
+    and when they play (hours of the day in UTC, and their own UTC offset when known).
+    character (optional): only games on that character, for everything but the list of
+    characters. opponents (default 100, max 300): how many of the players they met most.
+    The match history is /api/v2/replays?player=<id>."""
+    character = arg_int("character", 0, CHARACTERS - 1)
+    n_opp = min(arg_int("opponents", 1) or 100, 300)
+    cur = connect().cursor()
+    cur.execute("SELECT name, replays, uploads, last_played FROM players WHERE steamid64 = ?", (steamid,))
+    p = cur.fetchone()
+    if not p:
+        abort(404, "no replays of this player")
+    name, replays, uploads, last_played = p
+    iso = lambda d: d.isoformat(sep=" ") if d else None
+    cur.execute("SELECT name FROM player_names WHERE steamid64 = ? ORDER BY last_used DESC", (steamid,))
+    names = [n for (n,) in cur.fetchall() if n != name]
+
+    # Every character: games, wins, highest rank, latest rank.
+    cur.execute("SELECT toon, replays, wins, max_level, last_level, last_played FROM player_characters "
+                "WHERE steamid64 = ? ORDER BY replays DESC", (steamid,))
+    chars = [{"character": t, "games": g, "wins": w, "max_level": ml or None, "last_level": ll or None,
+              "last_played": iso(lp), "max_level_reached": None} for t, g, w, ml, ll, lp in cur.fetchall()]
+    # When each highest rank was first reached: the player's own index rows (covering), one
+    # range per character that has a rank.
+    ranked = [c for c in chars if c["max_level"]]
+    if ranked:
+        first = {}
+        for side in (1, 2):
+            cond = " OR ".join([f"(p{side}_toon = ? AND p{side}_level = ?)"] * len(ranked))
+            args = [steamid]
+            for c in ranked:
+                args += [c["character"], c["max_level"]]
+            cur.execute(f"SELECT p{side}_toon, MIN(datetime_) FROM replay_metadata FORCE INDEX (idx_p{side}_player) "
+                        f"WHERE p{side}_steamid64 = ? AND ({cond}) GROUP BY p{side}_toon", args)
+            for t, d in cur.fetchall():
+                if d and (t not in first or d < first[t]):
+                    first[t] = d
+        for c in ranked:
+            c["max_level_reached"] = iso(first.get(c["character"]))
+
+    best = max(ranked, key=lambda c: (c["max_level"], c["games"])) if ranked else None
+    sel = [c for c in chars if character is None or c["character"] == character]
+    games, wins = sum(c["games"] for c in sel), sum(c["wins"] for c in sel)
+    char_rank = None
+    if character is not None and sel and sel[0]["max_level"]:
+        char_rank = {"level": sel[0]["max_level"], "reached": sel[0]["max_level_reached"],
+                     **standing_of(cur, sel[0]["max_level"], character)}
+
+    # Against each character: [opponent character, games, wins, ranked games, ranked wins].
+    where, args = "steamid64 = ?", [steamid]
+    if character is not None:
+        where += " AND toon = ?"; args.append(character)
+    cur.execute(f"SELECT opp_toon, SUM(games), SUM(wins), SUM(ranked_games), SUM(ranked_wins) FROM player_matchups "
+                f"WHERE {where} GROUP BY opp_toon ORDER BY SUM(games) DESC", args)
+    matchups = [[int(x) for x in r] for r in cur.fetchall()]
+
+    def pick(worst):
+        for need in MATCHUP_MIN_GAMES:
+            ok = [m for m in matchups if m[1] >= need]
+            if len(ok) >= 2:
+                # by win rate; a tie goes to the one with more games
+                m = (min if worst else max)(ok, key=lambda m: (m[2] / m[1], m[1] if not worst else -m[1]))
+                return {"character": m[0], "games": m[1], "wins": m[2], "min_games": need}
+        return None
+
+    # The players met most (migration 010).
+    cur.execute(f"SELECT o.opp_steamid64, p.name, o.g, o.w, o.lp FROM (SELECT opp_steamid64, SUM(games) g, SUM(wins) w, "
+                f"MAX(last_played) lp FROM player_opponents WHERE {where} GROUP BY opp_steamid64 ORDER BY g DESC, lp DESC LIMIT ?) o "
+                f"LEFT JOIN players p ON p.steamid64 = o.opp_steamid64 ORDER BY o.g DESC, o.lp DESC", args + [n_opp])
+    opponents = [{"steamid64": str(o), "name": nm or "?", "games": int(g), "wins": int(w), "last_played": iso(lp)}
+                 for o, nm, g, w, lp in cur.fetchall()]
+    cur.execute(f"SELECT COUNT(DISTINCT opp_steamid64) FROM player_opponents WHERE {where}", args)
+    opponents_total = cur.fetchone()[0]
+
+    # Games by hour of the day in UTC (only matches whose UTC time is known), and the player's
+    # own offset when they uploaded replays themselves (recorder_tz, minutes east of UTC).
+    hours = [0] * 24
+    cur.execute(f"SELECT hour, SUM(games) FROM player_hours WHERE {where} GROUP BY hour", args)
+    for h, n in cur.fetchall():
+        hours[h] = int(n)
+    cur.execute("SELECT tz FROM recorder_tz WHERE recorder_steamid64 = ?", (steamid,))
+    tz = cur.fetchone()
+
+    return jsonify({
+        "steamid64": str(steamid), "name": name, "names": names, "replays": replays, "uploads": uploads,
+        "last_played": iso(last_played), "character": character, "games": games, "wins": wins,
+        "characters": chars,
+        "best_rank": {"character": best["character"], "level": best["max_level"], "reached": best["max_level_reached"],
+                      **standing_of(cur, best["max_level"])} if best else None,
+        "character_rank": char_rank,
+        "matchups": matchups, "matchup_columns": ["opponent_character", "games", "wins", "ranked_games", "ranked_wins"],
+        "best_matchup": pick(False), "worst_matchup": pick(True),
+        "opponents": opponents, "opponents_total": opponents_total,
+        "hours_utc": hours, "hours_games": sum(hours), "tz": tz[0] if tz else None,
+    })
