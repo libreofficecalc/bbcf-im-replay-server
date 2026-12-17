@@ -773,9 +773,10 @@ function profileMatchups(id, pr, sel) {
   // best / worst first: the same rows, the same switch
   let need = MATCHUP_MIN[0], ok = [];
   for (const n of MATCHUP_MIN) { need = n; ok = rows.filter(r => r.g >= n); if (ok.length >= 2) break; }
-  const byRate = ok.length >= 2 ? ok.slice().sort((a, b) => a.w / a.g - b.w / b.g || b.g - a.g) : [];
-  muCard($("#pbest"), byRate.length ? byRate[byRate.length - 1] : null, true, sel, id, need);
-  muCard($("#pworst"), byRate.length ? byRate[0] : null, false, sel, id, need);
+  // highest / lowest win rate; a tie goes to the one with more games
+  const pick = worst => ok.length >= 2 ? ok.reduce((m, r) => { const d = r.w / r.g - m.w / m.g; return (worst ? d < 0 : d > 0) || (d === 0 && r.g > m.g) ? r : m; }) : null;
+  muCard($("#pbest"), pick(false), true, sel, id, need);
+  muCard($("#pworst"), pick(true), false, sel, id, need);
   rows.sort((x, y) => {
     const c = prof.muSort === "name" ? charName(x.c).localeCompare(charName(y.c)) : prof.muSort === "rate" ? x.w / x.g - y.w / y.g : x.g - y.g;
     return c === 0 ? y.g - x.g : prof.muDesc ? -c : c;
