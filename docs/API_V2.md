@@ -43,8 +43,11 @@ same after the new columns are added (tested: identical JSON to the current code
      `docs/Decompilation/ReplayHeader.md`). Instant. `tools/backfill_header.py` fills the stored
      rows from their files (local copy: 1,461,586 rows in 30 min, every file found).
      `/api/v2/replays` returns them (`stage`, `bgm`, `p1_color`, `p2_color`, `p1_stylish`,
-     `p2_stylish`, `rounds_to_win`, `round_time`, `netplay`, `match_frames`, `rounds`: a list of
-     `{"winner": 1|2|0 (draw), "frames": n}`) and filters by `stage`, `rounds_to_win`, `netplay`.
+     `p2_stylish`, `rounds_to_win`, `round_time`, `netplay`, `match_frames`, `rounds`: one string,
+     `"<winner>:<frames>,..."` per round, winner 1 or 2 and 0 for a draw, e.g. `"1:3510,2:2980,1:3011"`)
+     and filters by `stage`, `rounds_to_win`, `netplay`. `rounds` is a string, not a JSON list,
+     because the mod's replay list reader (`ReplayDb::ParseReplays`, in every released version)
+     takes each row's values as scalars: a nested list made it drop the rest of the page.
 
 3. **Uploads** record the levels and update the summary tables (a failure there never fails the
    upload).
@@ -115,7 +118,7 @@ fewer than two matchups reach 20), the players met most (first 100 by games, max
 by hour of the day in UTC with the player's own UTC offset when they uploaded replays themselves.
 The match history is `/api/v2/replays?player=<id>[&character=c]&sort=newest`.
 
-`GET /api/v2/capabilities`: `{"player_profile": 1}`. The mod asks it before using the profile;
+`GET /api/v2/capabilities`: `{"player_profile": 1}` (more flags since: see migration 012 below). The mod asks it before using the profile;
 a server without it answers 404 and the mod keeps its older profile.
 
 `migrations/010_player_profile.sql` (undo: `undo_010.sql`): two summary tables, filled once from
@@ -163,6 +166,42 @@ What changed:
 - A database timeout is a 503 on every blueprint (was a 500 outside `api_v2`). The website and the
   mod ask again twice on a 503.
 - `Server-Timing: app;dur=<ms>` on every `/api/v2` answer.
+
+## Rivalries, match settings, favourites (2026-12-18, migration 012)
+
+`migrations/012_rivalries_and_tastes.sql` (undo: `undo_012.sql`), after 009 and 010. Two summary
+tables, kept current by every upload (`api_v2.record_summaries`):
+
+- `player_rivalries`: the pairs of accounts with at least 50 games against each other
+  (`RIVALRY_MIN_GAMES`), `a < b`, games, each side's wins, last game. Only the pairs the overview
+  can show: every pair would be ~137k rows on the local copy (and ~180 MB on the server, the
+  profile work measured); this is 4,553 rows, 0.4 MB. Filled from `player_opponents` in seconds;
+  an upload counts a pair up, or adds it when `player_opponents` says it just reached 50.
+- `player_tastes`: per account (0 = every player without a Steam ID) and match setting of the
+  replay header, games: kind 1 stage, 2 music, 3 colour per character, 4 online / local, 5
+  Stylish per character. 860,921 rows, 18.5 MB on the local copy. The fill reads the replay table
+  once: 13 minutes on the local copy (1.46M rows, a cold disk); it runs online.
+
+Endpoints:
+
+- `GET /api/v2/stats/rivalries?limit=10` (max 100): `{"rivalries": [{"a", "b", "a_name",
+  "b_name", "a_character", "b_character" (the one each used most against the other), "games",
+  "a_wins", "b_wins", "last_played"}], "pairs", "min_games", "steam"}`. 25-80 ms. The replays of a
+  pair: `/api/v2/replays?player=<a>&opponent=<b>`.
+- `/api/v2/stats/overview` adds `stages` (`[stage id, matches]`), `music` (`[bgm id, matches]`),
+  `colours` (`[character, colour slot, appearances]`), `online_matches`, `local_matches`,
+  `stylish` (`[character, Stylish, Technical]`). Building the overview (once an hour) takes 3.9 s
+  instead of 2 s: the extra second and a half is the sum over `player_tastes`.
+- `/api/v2/players/<id>/profile` adds `tastes`: `[[kind, k1, k2, games]]`, most played first
+  (kinds as above: stage k1, music k1, colour k1 = character and k2 = slot, online k1 = 1 / 0,
+  Stylish k1 = character and k2 = 1 / 0). One indexed read of the player's rows (~40 for most).
+- `/api/v2/capabilities`: `{"player_profile": 1, "match_settings": 1, "rivalries": 1, "tastes": 1}`.
+  The mod shows the new parts only when the server says it has them.
+
+The names of stages and music are the mod's (`src/Game/StageCatalog.cpp`,
+`src/Audio/MusicCatalog.cpp`); `tools/make_game_data.py` writes them to
+`frontend/web/gamedata.js` with the stage pictures (`frontend/web/img/stages/<id>.webp`, the game's
+stage select art, ~17 KB each).
 
 ## Rollout
 

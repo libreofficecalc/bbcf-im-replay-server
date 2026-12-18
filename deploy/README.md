@@ -93,6 +93,34 @@ Undo: put the backed-up code back and restart first (the new code writes UTC tim
 `undo_008.sql` and `undo_006.sql` (it moves every match time back to the recorder's clock, kept in
 `datetime_recorder`). 007's table can stay: the old code never reads it.
 
+## Third stage: replay header, profiles, rivalries (not deployed yet)
+
+Everything after the second stage, merged on `local/unified`: what each replay file says about its
+match (stage, music, colours, rules, rounds), player profile pages, the overview's rivalries and
+match-setting statistics, the seasonal looks and the colour pictures. The migrations go in number
+order, the database before the code (the new code reads the new columns and tables):
+
+1. Back up first: `mariadb-dump test_db > /root/pre_stage3.sql`, and a tar of `backend/` and
+   `frontend/`.
+2. `migrations/009_replay_header.sql`: the header columns (instant).
+3. `python3 tools/backfill_header.py --dry-run`, then without `--dry-run`: reads every stored
+   file's header into those columns and makes the match times exact (local copy: 30 minutes).
+   It must run before 012, whose fill counts those columns.
+4. `migrations/010_player_profile.sql` (needs 006's `recorder_tz`), then
+   `migrations/011_player_rank_days.sql`: the profile's summary tables (a few minutes each).
+5. `migrations/012_rivalries_and_tastes.sql`: rivalries (seconds) and match-setting favourites (one
+   read of the replay table: 13 minutes on the local copy). Online.
+6. Code: `backend/` (`app.py`, `models.py`, `api_v2.py`, `stats.py`, `steam_profiles.py`,
+   `web.py`, `replay_header.py`), `frontend/website.py` and the whole `frontend/web/` folder
+   (with `gamedata.js`, `img/colors/` and `img/stages/`). Restart both services.
+7. Check: `/api/v2/capabilities` lists `player_profile`, `match_settings`, `rivalries`, `tastes`;
+   `/api/v2/stats/rivalries` answers; a replay row has `stage` and `p1_color`.
+
+Uploads that arrive between step 5 and step 6 are not counted in 012's tables (the old code does
+not know them); running step 5 again after step 6 counts everything (its INSERTs replace the
+counts). Undo: the old code back first, then `undo_012.sql`, `undo_011.sql`, `undo_010.sql`,
+`undo_009.sql`, in that order.
+
 ## Undo
 
 ```

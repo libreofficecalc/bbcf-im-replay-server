@@ -119,9 +119,13 @@ def row_out(r):
     for k in ("p1_steamid64", "p2_steamid64", "recorder_steamid64"):
         if d.get(k) is not None:
             d[k] = str(d[k])   # 64-bit ids lose digits as JSON numbers in JavaScript
-    # header fields (migrations/009): rounds as a list, Stylish as a flag; NULL stays null
+    # header fields (migrations/009): rounds as one string, Stylish as a flag; NULL stays null.
+    # "rounds" is "<winner>:<frames>,..." per round (winner 1 or 2, 0 a draw), not a JSON list:
+    # the mod's replay list reader (ReplayDb::ParseReplays, every released version) reads each
+    # row's values as scalars and loses the rest of the page on a nested list.
     if "round_frames" in d:
-        d["rounds"] = round_list(d.pop("rounds_played", None), d.pop("round_winners", None), d.pop("round_frames", None))
+        rl = round_list(d.pop("rounds_played", None), d.pop("round_winners", None), d.pop("round_frames", None))
+        d["rounds"] = None if rl is None else ",".join("%d:%d" % (r["winner"] or 0, r["frames"]) for r in rl)
     for side in ("p1", "p2"):
         if f"{side}_flags" in d:
             f = d.pop(f"{side}_flags")
@@ -492,6 +496,8 @@ def filenames():
 
 # ---- kept up to date by the upload endpoint (app.py calls this after a new replay is stored)
 
+RIVALRY_MIN_GAMES = 50   # player_rivalries holds the pairs with at least this many games (migration 012)
+
 def record_summaries(cur, m):
     """One new replay: the players, their names and per-character summaries. m = the metadata
     dict of parse_replay_metadata plus p1_level / p2_level."""
@@ -549,6 +555,35 @@ def record_summaries(cur, m):
         if m.get("recorder_tz") is not None and when and (opp != sid or side == 1):
             cur.execute("INSERT INTO player_hours (steamid64, toon, hour, games) VALUES (?, ?, ?, 1) "
                         "ON DUPLICATE KEY UPDATE games = games + 1", (sid, m[f"p{side}_toon"], when.hour))
+    # match-setting favourites (migration 012): each side, 0 for a player without a Steam ID
+    for side in sorted((1, 2), key=lambda s: (m[f"p{s}_steamid64"] or 0, s)):
+        sid, toon = m[f"p{side}_steamid64"] or 0, m[f"p{side}_toon"]
+        flags = m.get(f"p{side}_flags")
+        tastes = [(1, m.get("stage"), 0), (2, m.get("bgm"), 0), (4, m.get("netplay"), 0),
+                  (3, toon, m.get(f"p{side}_color")), (5, toon, None if flags is None else (flags & 2) >> 1)]
+        for kind, k1, k2 in tastes:
+            if k1 is None or k2 is None or not 0 <= k1 <= 255:
+                continue
+            cur.execute("INSERT INTO player_tastes (steamid64, kind, k1, k2, games) VALUES (?, ?, ?, ?, 1) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1", (sid, kind, k1, k2))
+    # rivalries (migration 012): a pair already in the table counts up; a pair not in it yet is
+    # added when player_opponents (updated above) says it reached RIVALRY_MIN_GAMES
+    a, b = m["p1_steamid64"] or 0, m["p2_steamid64"] or 0
+    if a and b and a != b:
+        a_won = 1 if winner_side == (0 if a < b else 1) else 0
+        b_won = 1 if winner_side == (1 if a < b else 0) else 0
+        a, b = min(a, b), max(a, b)
+        cur.execute("UPDATE player_rivalries SET games = games + 1, a_wins = a_wins + ?, b_wins = b_wins + ?, "
+                    "last_played = GREATEST(COALESCE(last_played, ?), ?) WHERE a = ? AND b = ?",
+                    (a_won, b_won, m["date1"], m["date1"], a, b))
+        if cur.rowcount == 0:
+            cur.execute("INSERT INTO player_rivalries (a, b, games, a_wins, b_wins, last_played) "
+                        "SELECT ?, ?, g, aw, bw, lp FROM (SELECT SUM(IF(steamid64 = ?, games, 0)) g, "
+                        "SUM(IF(steamid64 = ?, wins, 0)) aw, SUM(IF(steamid64 = ?, wins, 0)) bw, MAX(last_played) lp "
+                        "FROM player_opponents WHERE (steamid64 = ? AND opp_steamid64 = ?) OR (steamid64 = ? AND opp_steamid64 = ?)) s "
+                        "WHERE g >= ? ON DUPLICATE KEY UPDATE games = VALUES(games), a_wins = VALUES(a_wins), "
+                        "b_wins = VALUES(b_wins), last_played = VALUES(last_played)",
+                        (a, b, a, a, b, a, b, b, a, RIVALRY_MIN_GAMES))
     # the player who uploaded it (migration 006): their row was just written above when they played in it
     if m.get("recorder_steamid64"):
         cur.execute("UPDATE players SET uploads = uploads + 1 WHERE steamid64 = ?", (m["recorder_steamid64"],))

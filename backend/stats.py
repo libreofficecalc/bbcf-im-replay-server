@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, request, jsonify, abort
 import mariadb
 
-from api_v2 import connect, arg_int
+from api_v2 import connect, arg_int, RIVALRY_MIN_GAMES
 from steam_profiles import queue as steam_queue, FRESH, RETRY_MISSING
 
 stats = Blueprint("stats", __name__)
@@ -89,6 +89,28 @@ def build_overview(cur):
     # the players with the most replays
     cur.execute("SELECT p.steamid64, p.name, p.replays FROM players p ORDER BY p.replays DESC LIMIT 10")
     o["most_replays"] = rows(cur)
+    # match settings from the replay headers (migration 012's player_tastes, both sides of every
+    # match): stages and music by matches, colours and Stylish by appearances, online vs local
+    cur.execute("SELECT kind, k1, k2, SUM(games) FROM player_tastes GROUP BY kind, k1, k2")
+    t = {1: [], 2: [], 3: [], 4: {}, 5: []}
+    for kind, k1, k2, n in cur.fetchall():
+        n = int(n)
+        if kind in (1, 2):
+            t[kind].append([k1, n // 2])
+        elif kind == 3:
+            t[3].append([k1, k2, n])
+        elif kind == 4:
+            t[4][k1] = n // 2
+        elif kind == 5:
+            t[5].append([k1, k2, n])
+    o["stages"] = sorted(t[1], key=lambda x: -x[1])                     # [stage id, matches]
+    o["music"] = sorted(t[2], key=lambda x: -x[1])                      # [bgm id, matches]
+    o["colours"] = sorted(t[3], key=lambda x: (x[0], -x[2]))            # [character, colour slot, appearances]
+    o["online_matches"], o["local_matches"] = t[4].get(1, 0), t[4].get(0, 0)
+    sty = {}
+    for c, k2, n in t[5]:
+        sty.setdefault(c, [c, 0, 0])[1 if k2 else 2] += n
+    o["stylish"] = sorted(sty.values())                                 # [character, Stylish, Technical]
     return o
 
 
@@ -401,7 +423,44 @@ MATCHUP_MIN_GAMES = (20, 5)
 def capabilities():
     """What this server answers beyond the first API v2. Clients (the mod) ask this before using
     a newer endpoint: a server without it answers 404, and the feature stays hidden there."""
-    return jsonify({"player_profile": 1})
+    return jsonify({
+        "player_profile": 1,
+        # migration 009: replays carry stage, bgm, colours, rules, netplay, Stylish and rounds;
+        # /replays filters stage, rounds_to_win, netplay
+        "match_settings": 1,
+        # migration 012: /stats/rivalries; the overview's stages, music, colours, online/local
+        # and stylish; the profile's "tastes"
+        "rivalries": 1,
+        "tastes": 1,
+    })
+
+
+@stats.route("/api/v2/stats/rivalries")
+def rivalries():
+    """The pairs of players who met most (migration 012: pairs with at least RIVALRY_MIN_GAMES
+    games). limit (default 10, max 100). Each: both accounts (a, b, their names and the character
+    each used most against the other), games, a_wins, b_wins (the rest are draws), last_played
+    (UTC). The replays of a pair: /api/v2/replays?player=<a>&opponent=<b>."""
+    limit = min(arg_int("limit", 1) or 10, 100)
+    cur = connect().cursor()
+    cur.execute("SELECT r.a, r.b, r.games, r.a_wins, r.b_wins, r.last_played, pa.name, pb.name FROM "
+                "(SELECT * FROM player_rivalries ORDER BY games DESC, last_played DESC LIMIT ?) r "
+                "LEFT JOIN players pa ON pa.steamid64 = r.a LEFT JOIN players pb ON pb.steamid64 = r.b "
+                "ORDER BY r.games DESC, r.last_played DESC", (limit,))
+    out = [{"a": str(a), "b": str(b), "games": g, "a_wins": aw, "b_wins": bw,
+            "last_played": lp.isoformat(sep=" ") if lp else None, "a_name": an or "?", "b_name": bn or "?"}
+           for a, b, g, aw, bw, lp, an, bn in cur.fetchall()]
+    # the character each side used most in the pair's games (player_opponents)
+    for r in out:
+        for me, other in (("a", "b"), ("b", "a")):
+            cur.execute("SELECT toon FROM player_opponents WHERE steamid64 = ? AND opp_steamid64 = ? "
+                        "ORDER BY games DESC LIMIT 1", (int(r[me]), int(r[other])))
+            row = cur.fetchone()
+            r[me + "_character"] = row[0] if row else None
+    cur.execute("SELECT COUNT(*) FROM player_rivalries")
+    total = cur.fetchone()[0]
+    steam = known_steam(cur, [int(x) for r in out for x in (r["a"], r["b"])])
+    return jsonify({"rivalries": out, "pairs": total, "min_games": RIVALRY_MIN_GAMES, "steam": steam})
 
 
 # How many players reached each highest rank, overall and per character: one pass over
@@ -535,6 +594,10 @@ def player_profile(steamid):
     cur.execute("SELECT tz FROM recorder_tz WHERE recorder_steamid64 = ?", (steamid,))
     tz = cur.fetchone()
 
+    # Match-setting favourites (migration 012), most played first: [[kind, k1, k2, games]]
+    cur.execute("SELECT kind, k1, k2, games FROM player_tastes WHERE steamid64 = ? ORDER BY games DESC", (steamid,))
+    tastes = [[int(x) for x in r] for r in cur.fetchall()]
+
     # The rank chart's character (the one chosen, else the highest ranked, else the most played)
     # and its points, so the page draws it without another call; other years or characters: /history.
     chart_char = character if character is not None else best["character"] if best else chars[0]["character"] if chars else None
@@ -556,4 +619,7 @@ def player_profile(steamid):
         "best_matchup": pick(False), "worst_matchup": pick(True),
         "opponents": opponents, "opponents_total": opponents_total,
         "hours_utc": hours, "hours_games": sum(hours), "tz": tz[0] if tz else None,
+        # kind 1 stage (k1 = id), 2 music (k1 = bgm id), 3 colour (k1 character, k2 slot), 4 online
+        # (k1 1 online, 0 local), 5 Stylish (k1 character, k2 1 Stylish, 0 Technical)
+        "tastes": tastes,
     })
