@@ -101,9 +101,9 @@ html.th-on .topbar { padding-top: 18px; }
 .th-centre canvas { height: 116px; width: 380px; margin-top: -10px; }
 @media (max-width: 1000px) { .th-centre { display: none; } }
 
-/* Head pieces on the character art: themes.js swaps the picture for one with the hat drawn on, taller
-   by the room the hat needs, and shows only the character's own part of it, so nothing moves. */
-img.th-hat { overflow: visible; overflow-clip-margin: content-box 40px; }
+/* Head pieces on the character art (Seasonal::HatOnSprite): themes.js lays one over each .spr's
+   .art box (app.css), in percentages of the picture, so it needs no browser support beyond CSS 2. */
+.th-hat { position: absolute; pointer-events: none; z-index: 1; background: no-repeat 0 0 / 100% 100%; }
 /* Head pieces on avatars (Seasonal::HatOnSquare: the top-left corner) */
 html.th-on .avatar { position: relative; overflow: visible; }
 html.th-on .avatar > img { border-radius: inherit; }
@@ -128,3 +128,13 @@ html.th-on .avatar::after { content: ""; position: absolute; pointer-events: non
 .th-greet .yr { font-size: 3.4em; font-weight: 800; line-height: 1; color: rgb(255, 219, 115); }
 .th-greet .msg { margin-top: auto; color: var(--text); }
 .th-greet .btn { margin-top: 14px; min-width: 9em; }
+
+/* ---- the dev switcher (?dev=1 or opened from this PC): every look and any date, for reviewing ---- */
+.th-dev { position: fixed; left: 12px; bottom: 12px; z-index: 70; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--accent); background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .5); font-size: 13px; color: var(--soft); }
+.th-dev b { color: var(--accent-hover); letter-spacing: .1em; }
+.th-dev label { display: flex; align-items: center; gap: 6px; }
+.th-dev select, .th-dev input[type="date"] { height: 28px; padding: 0 6px; font-size: 13px; width: auto; }
+.th-dev button { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 15px; padding: 0 4px; }
+.th-dev button:hover { color: var(--text); }

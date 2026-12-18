@@ -50,7 +50,23 @@ function rateColour(rate) {
   const [a, b, k] = t < 0.5 ? [bad, soft, t * 2] : [soft, good, (t - 0.5) * 2];
   return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(",")})`;
 }
-const icon = (c, cls = "ic16") => c >= 0 && c < NC ? `<img class="icon ${cls}" src="chars/${c}.png" alt="${esc(charName(c))}" loading="lazy">` : "";
+// A character picture: <span class="spr"> sized by its class (ic16, ...), holding an .art box of
+// the picture's own shape at the bottom centre (as the mod's CharacterIcon draws it), so that
+// themes.js can put the seasonal hat on the head at any size. colour: a colour slot 0-23 of the
+// replay header (img/colors, tools/make_colour_sprites.py), else the character's first colour.
+const GAME = window.GAME_DATA || { stages: {}, music: {}, sprites: [] };
+function spr(c, cls = "ic16", colour) {
+  if (!(c >= 0 && c < NC)) return "";
+  const [w, h] = GAME.sprites[c] || [1, 1];
+  const src = colour >= 0 && colour < 24 ? `img/colors/${c}_${colour}.webp` : `chars/${c}.png`;
+  return `<span class="spr ${cls}" data-c="${c}" style="--ar:${(w / h).toFixed(4)}"><span class="art"><img src="${src}" alt="${esc(charName(c))}" loading="lazy"></span></span>`;
+}
+const icon = spr;
+const colourName = s => s >= 0 && s < 24 ? "Colour " + (s + 1) : "";
+// Stages and music by the replay header's ids (gamedata.js, the mod's own names)
+const stageName = id => id == null ? "" : GAME.stages[id] || "Stage " + id;
+const musicName = id => id == null ? "" : GAME.music[id] || "Track " + id;
+const stageImg = id => id != null && GAME.stages[id] ? `img/stages/${id}.webp` : "";
 function rankBadge(r, scale) {
   if (!(r > 0)) return `<span class="rank none">Unranked</span>`;
   const [R, G, B] = rankRgb(r);
@@ -243,7 +259,7 @@ function bindCharPick(id, onPick) {
     const pop = document.createElement("div");
     pop.className = "pop";
     pop.innerHTML = `<button class="any${cur < 0 ? " on" : ""}" data-c="-1">${esc(box.dataset.any)}</button>
-      <div class="cgrid">${CHARS.map((n, c) => `<button data-c="${c}" class="${c === cur ? "on" : ""}"${tipAttr(n)}><img src="chars/${c}.png" alt=""></button>`).join("")}</div>`;
+      <div class="cgrid">${CHARS.map((n, c) => `<button data-c="${c}" class="${c === cur ? "on" : ""}"${tipAttr(n)}>${spr(c, "cg")}</button>`).join("")}</div>`;
     document.body.appendChild(pop);
     placePop(pop, box);
     box.classList.add("open");
@@ -401,11 +417,122 @@ async function pageOverview() {
       <div class="card" id="ranksCard"></div>
       <div class="card" id="actCard"></div>
     </div>
+    <div class="grid2" style="grid-template-columns:62fr 38fr;height:max(24em, 50vh)">
+      <div class="card" id="rivCard"></div>
+      <div class="card" id="playCard"></div>
+    </div>
+    <div class="grid2" style="grid-template-columns:1fr 1fr;height:max(20em, 36vh)">
+      <div class="card" id="stageCard"></div>
+      <div class="card" id="musicCard"></div>
+    </div>
+    <div class="card" id="colCard" style="margin-top:12px"></div>
     <div class="notice">IMPORTANT: Replays from 2026-02-09 to 2026-05-23 are gone due to the previous VPS provider (Hostslick) abruptly stopping services and not responding to tickets, forcing us to change providers.</div>`;
   drawCharacters(o);
   drawMatchups(o);
   drawRanks(o);
   drawActivity(o);
+  drawRivalries();
+  drawPlay(o);
+  drawStages(o);
+  drawMusic(o);
+  drawColours(o);
+}
+
+// Biggest rivalries (/api/v2/stats/rivalries, migration 012): the pairs of players who met most.
+let rivLimit = 10;
+async function drawRivalries() {
+  const el = $("#rivCard");
+  if (!el) return;
+  const head = `<div class="ttl">Biggest rivalries</div><div class="sub">The two players who met each other most often. Click a pair for their replays together.</div>`;
+  if (!el.querySelector(".scroll")) el.innerHTML = head + loadingHtml;
+  let d;
+  try { d = await api("/api/v2/stats/rivalries?limit=" + rivLimit); }
+  catch (e) { el.innerHTML = head + failHtml(e); return; }
+  if (!el.isConnected) return;
+  steamSeed(d.steam);
+  const tpl = "1.6em minmax(0,1fr) 8.5em minmax(0,1fr) 4em 7.6em", gap = "10px";
+  const who = (id, name, c, right) => `<span class="rv-p${right ? " r" : ""}">${spr(c, "ic2" + (right ? "" : " flip"))}${avatar(name, 1.9, id)}
+    <span class="rv-n"><a class="ell" href="#/player/${esc(id)}"${tipAttr("Click: their profile")}>${pname(name, id)}</a><span class="faint ell">${c != null ? esc(charName(c)) : ""}</span></span></span>`;
+  const rows = (d.rivalries || []).map((r, i) => {
+    const draws = r.games - r.a_wins - r.b_wins, ra = r.games ? r.a_wins / r.games : 0, rb = r.games ? r.b_wins / r.games : 0;
+    const tip = rtip({ t: `${r.a_name} vs ${r.b_name}`, s: `${Num(r.games)} games against each other`,
+      r: [[r.a_name, `${Num(r.a_wins)} wins (${Percent(ra)})`, rateColour(ra)], [r.b_name, `${Num(r.b_wins)} wins (${Percent(rb)})`, rateColour(rb)],
+        ...(draws > 0 ? [["Draws", Num(draws)]] : []), ["Last game", r.last_played ? `${Day(r.last_played)} (${Ago(r.last_played)})` : "-"]],
+      h: ["Click: their replays together", "Click a name: their profile"] });
+    return `<div class="lrow rv" data-a="${esc(r.a)}" data-b="${esc(r.b)}" data-an="${esc(r.a_name)}" data-bn="${esc(r.b_name)}" style="grid-template-columns:${tpl};column-gap:${gap}"${tip}>
+      <span class="faint num">${i + 1}</span>${who(r.a, r.a_name, r.a_character, false)}
+      <span class="rv-rec"><span class="num"><b style="color:${rateColour(ra)}">${Num(r.a_wins)}</b><span class="faint"> - </span><b style="color:${rateColour(rb)}">${Num(r.b_wins)}</b></span>
+        <span class="rv-bar"><i style="width:${(100 * ra).toFixed(1)}%;background:${rateColour(ra)}"></i><i style="width:${(100 * rb).toFixed(1)}%;background:${rateColour(rb)}"></i></span></span>
+      ${who(r.b, r.b_name, r.b_character, true)}
+      <span class="soft num ar">${Num(r.games)}</span><span class="faint ar">${esc(Ago(r.last_played))}</span></div>`;
+  }).join("");
+  el.innerHTML = head.replace("</div><div class=\"sub\">", ` <span class="faint">${Num(d.pairs)} pairs with ${d.min_games}+ games</span></div><div class="sub">`)
+    + colTitles([["", "#", "", false], ["", "PLAYER", "", false], ["", "RECORD", "Wins of each, left - right", false], ["", "OPPONENT", "", false], ["", "GAMES", "", false, "r"], ["", "LAST GAME", "Their last replay together", false, "r"]], "", false, tpl, gap)
+    + `<div class="scroll">${rows || '<div class="centre faint" style="min-height:8em">No two players have met that often yet.</div>'}
+      ${(d.rivalries || []).length >= rivLimit && rivLimit < 100 ? `<button class="btn ghost wide" id="rvmore">Show more</button>` : ""}</div>`;
+  el.querySelectorAll(".lrow.rv").forEach(r => r.addEventListener("click", e => {
+    if (e.target.closest("a")) return;
+    go("/replays", { player: r.dataset.a, pname: fullName(r.dataset.an, r.dataset.a), opponent: r.dataset.b, oname: fullName(r.dataset.bn, r.dataset.b), sort: "newest" });
+  }));
+  const more = $("#rvmore");
+  if (more) more.onclick = () => { more.disabled = true; more.textContent = "Loading..."; rivLimit = Math.min(100, rivLimit + 20); drawRivalries(); };
+  steamApply(el);
+  steamFill(el);
+}
+
+// How the matches were played (the replay headers, migration 012): online or on one PC, Stylish.
+function drawPlay(o) {
+  const el = $("#playCard");
+  const on = o.online_matches || 0, loc = o.local_matches || 0, tot = on + loc;
+  const sty = (o.stylish || []).map(([c, st, te]) => ({ c, st, te, n: st + te, r: st + te ? st / (st + te) : 0 }));
+  const stAll = sty.reduce((a, x) => a + x.st, 0), nAll = sty.reduce((a, x) => a + x.n, 0);
+  const most = sty.filter(x => x.n >= 500).sort((a, b) => b.r - a.r).slice(0, 5);
+  el.innerHTML = `<div class="ttl">How they play</div><div class="sub">From the settings each replay file keeps.</div>
+    ${tot ? `<div class="split"${tipAttr(`${Num(on)} online matches\n${Num(loc)} local versus matches (two players on one PC)`)}>
+      <div class="split-l"><b>${Percent(on / tot)}</b> online</div><div class="split-r"><b>${(100 * loc / tot).toFixed(1)}%</b> on one PC</div>
+      <span class="rv-bar big"><i style="width:${(100 * on / tot).toFixed(2)}%;background:var(--accent)"></i><i style="width:${(100 * loc / tot).toFixed(2)}%;background:var(--faint)"></i></span></div>` : ""}
+    ${nAll ? `<div class="kv"><span>Stylish controls</span><b>${(100 * stAll / nAll).toFixed(1)}%</b><span class="faint">of the players in a match</span></div>
+      <div class="cap small faint" style="margin:10px 0 4px">MOST STYLISH CHARACTERS</div>
+      <div class="scroll">${most.map(x => `<div class="lrow" data-c="${x.c}" style="grid-template-columns:minmax(0,1fr) 5em 3.6em;column-gap:10px"${tipAttr(`${charName(x.c)}: ${Num(x.st)} of ${Num(x.n)} played with Stylish controls\nClick: their replays`)}>
+        <span class="cell">${spr(x.c)}<span class="ell">${esc(charName(x.c))}</span></span><span class="pbar"><i style="width:${(100 * x.r / Math.max(0.01, most[0].r)).toFixed(1)}%"></i></span>
+        <span class="num ar soft">${(100 * x.r).toFixed(1)}%</span></div>`).join("")}</div>` : ""}`;
+  el.querySelectorAll(".lrow[data-c]").forEach(r => r.addEventListener("click", () => go("/replays", { character: r.dataset.c })));
+}
+
+function drawStages(o) {
+  const el = $("#stageCard");
+  const rows = (o.stages || []).filter(x => x[1] > 0), tot = rows.reduce((a, x) => a + x[1], 0), top = Math.max(1, ...rows.map(x => x[1]));
+  el.innerHTML = `<div class="ttl">Most played stages</div><div class="sub">Where the matches were fought. Click one for its replays.</div>
+    <div class="scroll">${rows.map(([id, n]) => `<div class="lrow stg-row" data-s="${id}" style="grid-template-columns:5.4em minmax(0,1fr) minmax(4em,7em) 3.6em;column-gap:10px"${tipAttr(`${stageName(id)}\n${Num(n)} matches (${(100 * n / tot).toFixed(1)}%)\nClick: its replays`)}>
+      <span class="stg-th"${stageImg(id) ? ` style="background-image:url(${stageImg(id)})"` : ""}></span><span class="ell">${esc(stageName(id))}</span>
+      <span class="pbar"><i style="width:${(100 * n / top).toFixed(1)}%"></i></span><span class="num ar soft">${(100 * n / tot).toFixed(1)}%</span></div>`).join("")
+      || '<div class="centre faint" style="min-height:8em">No stage read from the replays yet.</div>'}</div>`;
+  el.querySelectorAll(".lrow[data-s]").forEach(r => r.addEventListener("click", () => go("/replays", { stage: r.dataset.s })));
+}
+
+function drawMusic(o) {
+  const el = $("#musicCard");
+  const rows = (o.music || []).filter(x => x[1] > 0), tot = rows.reduce((a, x) => a + x[1], 0), top = Math.max(1, ...rows.map(x => x[1]));
+  el.innerHTML = `<div class="ttl">Most heard music</div><div class="sub">The battle theme each match played to.</div>
+    <div class="scroll">${rows.map(([id, n], i) => `<div class="lrow" style="grid-template-columns:1.8em minmax(0,1fr) minmax(4em,7em) 3.6em;column-gap:10px;cursor:default"${tipAttr(`${musicName(id)}\n${Num(n)} matches (${(100 * n / tot).toFixed(1)}%)`)}>
+      <span class="faint num">${i + 1}</span><span class="ell"><span class="note">&#9835;</span> ${esc(musicName(id))}</span>
+      <span class="pbar"><i style="width:${(100 * n / top).toFixed(1)}%"></i></span><span class="num ar soft">${(100 * n / tot).toFixed(1)}%</span></div>`).join("")
+      || '<div class="centre faint" style="min-height:8em">No music read from the replays yet.</div>'}</div>`;
+}
+
+// Each character's most picked colour (the colour pictures, tools/make_colour_sprites.py).
+function drawColours(o) {
+  const el = $("#colCard");
+  const by = {};
+  for (const [c, slot, n] of o.colours || []) (by[c] = by[c] || []).push([slot, n]);
+  const cells = Object.keys(by).map(Number).sort((a, b) => charName(a).localeCompare(charName(b))).map(c => {
+    const list = by[c].sort((a, b) => b[1] - a[1]), tot = list.reduce((a, x) => a + x[1], 0), [slot, n] = list[0];
+    const tip = rtip({ t: charName(c), i: c, s: "Most picked colours", r: list.slice(0, 5).map(([s2, n2]) => [colourName(s2), `${(100 * n2 / tot).toFixed(1)}%`]), h: ["Click: their replays"] });
+    return `<div class="colcell" data-c="${c}"${tip}>${spr(c, "colart", slot)}<div class="nm">${esc(charName(c))}</div><div class="faint">${esc(colourName(slot))} &middot; ${Percent(n / tot)}</div></div>`;
+  }).join("");
+  el.innerHTML = `<div class="ttl">Favourite colours</div><div class="sub">The colour each character is picked in most. Hover for the runners-up.</div>
+    <div class="colgrid">${cells || '<div class="centre faint" style="min-height:6em">No colours read from the replays yet.</div>'}</div>`;
+  el.querySelectorAll(".colcell").forEach(x => x.addEventListener("click", () => go("/replays", { character: x.dataset.c })));
 }
 
 function drawCharacters(o) {
@@ -699,13 +826,32 @@ async function pagePlayer(id, p) {
   const shown = sel >= 0 ? (cr ? { level: cr.level, reached: cr.reached, character: sel, s: cr } : null) : (br ? { level: br.level, reached: br.reached, character: br.character, s: br } : null);
   const [R, G, B] = rankRgb(shown ? shown.level : 0);
   const selName = sel >= 0 ? charName(sel) : "";
+  // Their favourites from the replay headers (migration 012): the stage behind their header, their
+  // signature colour on the character art and as the header's tint, their song.
+  const T = pr.tastes || [];
+  const tops = (kind, f) => T.filter(t => t[0] === kind && (!f || f(t))).sort((a, b) => b[3] - a[3]);
+  const total = (kind, f) => tops(kind, f).reduce((a, t) => a + t[3], 0);
+  const favStage = tops(1)[0], favSong = tops(2)[0];
+  const colourOf = c => { const l = tops(3, t => t[1] === c); return l.length ? l[0][2] : null; };
+  const artChar = shown ? shown.character : sel >= 0 ? sel : chars[0] ? chars[0].character : -1;
+  const sigChar = sel >= 0 ? sel : chars[0] ? chars[0].character : -1;
+  const sig = sigChar >= 0 ? colourOf(sigChar) : null;
+  const sigGames = sigChar >= 0 ? total(3, t => t[1] === sigChar) : 0;
+  const sigShare = sig != null && sigGames ? tops(3, t => t[1] === sigChar)[0][3] / sigGames : 0;
+  const accent = (c, slot) => slot != null && GAME.accents && GAME.accents[c] ? GAME.accents[c][slot] : "";
+  const sigRgb = accent(artChar, colourOf(artChar));
+  const online = total(4, t => t[1] === 1), local = total(4, t => t[1] === 0);
+  const styC = sel >= 0 ? (t => t[1] === sel) : null;
+  const stylish = total(5, t => t[2] === 1 && (!styC || styC(t))), styAll = total(5, styC);
+  const stageTot = total(1), songTot = total(2);
   const rankTip = shown ? rtip({ t: `${rankName(shown.level)} on ${charName(shown.character)}`, i: shown.character,
     s: shown.reached ? "First reached " + Day(shown.reached) : "",
     r: [["Ranked players" + (sel >= 0 ? " of " + selName : ""), Num(shown.s.ranked_players)], ["Reached a higher rank", Num(shown.s.higher), rankColour(Math.min(40, shown.level + 1))],
       ["Reached the same one", Num(Math.max(0, shown.s.same - 1))], ["Standing", standingText(shown.s).replace(/ of .*/, ""), rankColour(shown.level)]] }) : "";
   view().innerHTML = `
     <button class="chip back" id="pback">&lt; Back</button>
-    <section class="hero" id="phead" style="--rk:${R},${G},${B}">
+    <section class="hero${favStage ? " staged" : ""}" id="phead" style="--rk:${R},${G},${B}${sigRgb ? ";--sig:" + sigRgb : ""}">
+      ${favStage && stageImg(favStage[1]) ? `<div class="hero-bg" style="background-image:url(${stageImg(favStage[1])})"${tipAttr("Their most played stage: " + stageName(favStage[1]))}></div>` : ""}
       <div class="hero-main">
         ${avatar(pr.name, 6.5, id)}
         <div class="hero-id">
@@ -720,7 +866,7 @@ async function pagePlayer(id, p) {
         </div>
       </div>
       <div class="hero-rank"${rankTip}>
-        ${shown ? `<img class="hero-art" src="chars/${shown.character}.png" alt="${esc(charName(shown.character))}">` : ""}
+        ${artChar >= 0 ? spr(artChar, "hero-art", colourOf(artChar)) : ""}
         <div class="hero-rtext">
         <div class="cap">${sel >= 0 ? "HIGHEST RANK ON " + esc(selName.toUpperCase()) : "HIGHEST RANK"}</div>
         ${shown ? `<div class="rk">${esc(rankName(shown.level))}</div>
@@ -742,6 +888,19 @@ async function pagePlayer(id, p) {
       <div class="stile"${tipAttr("Replays they uploaded themselves: they were the one who recorded the match")}><div class="lbl">Uploaded by them</div><div class="v">${Num(pr.uploads)}</div>
         <div class="faint">${Percent(pr.replays ? pr.uploads / pr.replays : 0)} of their replays</div></div>
     </div>
+    ${T.length ? `<div class="favs">
+      <div class="fav stg"${favStage && stageImg(favStage[1]) ? ` style="background-image:linear-gradient(90deg, var(--panel) 30%, rgba(0,0,0,.25)), url(${stageImg(favStage[1])})"` : ""}>
+        <div class="lbl">Favourite stage</div><div class="v ell">${favStage ? esc(stageName(favStage[1])) : "-"}</div>
+        <div class="faint">${favStage ? `${Percent(favStage[3] / stageTot)} of their matches` : "not known yet"}</div></div>
+      <div class="fav"><div class="lbl">Favourite music</div><div class="v ell">${favSong ? `<span class="note">&#9835;</span> ${esc(musicName(favSong[1]))}` : "-"}</div>
+        <div class="faint">${favSong ? `${Percent(favSong[3] / songTot)} of their matches` : "not known yet"}</div></div>
+      <div class="fav col"${sig != null ? tipAttr(`${charName(sigChar)}'s colours they pick most:\n` + tops(3, t => t[1] === sigChar).slice(0, 5).map(t => `${colourName(t[2])}: ${Percent(t[3] / sigGames)}`).join("\n")) : ""}>
+        ${sig != null ? spr(sigChar, "favart", sig) : ""}<div><div class="lbl">Signature colour</div>
+        <div class="v"${sig != null ? ` style="color:${accent(sigChar, sig)}"` : ""}>${sig != null ? esc(colourName(sig)) : "-"}</div>
+        <div class="faint">${sig != null ? `on ${esc(charName(sigChar))}, ${Percent(sigShare)} of the time` : "not known yet"}</div></div></div>
+      <div class="fav"><div class="lbl">How they play</div><div class="v">${online + local ? Percent(online / (online + local)) + " online" : "-"}</div>
+        <div class="faint">${styAll ? `${Percent(stylish / styAll)} with Stylish controls${sel >= 0 ? " as " + esc(selName) : ""}` : ""}${local ? `  ·  ${Num(local)} on one PC` : ""}</div></div>
+    </div>` : ""}
     <div class="filterbar"><span class="cap small faint">VIEW WITH</span>
       <button class="fchip${sel < 0 ? " on" : ""}" data-c="-1"><b>All characters</b><span class="n">${Num(all.g)}</span></button>
       ${chars.map(c => `<button class="fchip${c.character === sel ? " on" : ""}" data-c="${c.character}"${rtip({ t: charName(c.character), i: c.character,
@@ -835,7 +994,7 @@ function muCard(el, r, best, ctx, need) {
   if (!r) { el.innerHTML = `<div class="mucard none"><div class="cap small">${best ? "BEST" : "WORST"} MATCHUP</div><div class="faint">Not enough games yet (${need}+ against a character)</div></div>`; return; }
   const rate = r.w / r.g;
   el.innerHTML = `<div class="mucard ${best ? "good" : "bad"}"${muTip(ctx, r, need)}>
-    <img class="muart" src="chars/${r.c}.png" alt="${esc(charName(r.c))}">
+    ${spr(r.c, "muart")}
     <div class="cap small">${best ? "BEST" : "WORST"} MATCHUP</div>
     <div class="mu-vs">vs ${esc(charName(r.c))}</div>
     <div class="mu-n"><span class="pct">${Percent(rate)}</span><span class="faint">${Num(r.w)}-${Num(r.g - r.w)}  ·  ${Num(r.g)} games</span></div></div>`;
@@ -963,9 +1122,11 @@ function histRow(r, id) {
   const olv = r["p" + them + "_level"];
   const w = matchWhen(r);
   const opp = oid === "0" ? `<span class="nm">${esc(oname)}</span>` : `<a class="nm" href="#/player/${esc(oid)}">${pname(oname, oid)}</a>`;
+  const rt = roundsText(r, me);
   return `<div class="hrow ${won ? "w" : "l"}">
-    <span class="res">${won ? "WIN" : "LOSS"}</span>
-    <span class="hm">${icon(r["p" + me + "_toon"], "ic2 flip")}<span class="vs">vs</span>${icon(r["p" + them + "_toon"], "ic2")}</span>
+    <span class="res">${won ? "WIN" : "LOSS"}${rt.t ? `<span class="sc"${tipAttr(rt.tip)}>${rt.t.split(" &middot; ")[0]}</span>` : ""}</span>
+    <span class="hm"><span${tipAttr(charName(r["p" + me + "_toon"]) + (r["p" + me + "_color"] != null ? ", " + colourName(r["p" + me + "_color"]) : ""))}>${spr(r["p" + me + "_toon"], "ic2 flip", r["p" + me + "_color"])}</span><span class="vs">vs</span><span${tipAttr(charName(r["p" + them + "_toon"]) + (r["p" + them + "_color"] != null ? ", " + colourName(r["p" + them + "_color"]) : ""))}>${spr(r["p" + them + "_toon"], "ic2", r["p" + them + "_color"])}</span></span>
+    ${stageHtml(r, "hs")}
     <span class="ho"><span class="ell">${opp}</span><span class="sl">${esc(charName(r["p" + them + "_toon"]))}${olv ? `  ·  <span style="color:${rankColour(olv)}">${esc(rankName(olv))}</span>` : ""}</span></span>
     <span class="hd"${tipAttr(w.tip)}><span>${esc(w.d)}</span><span class="faint">${esc(w.t)}</span></span>
     <span class="ha"><a class="btn ib sm" href="${playUrl(r.filename)}"${tipAttr(WATCH_TIP)}>${EYE}</a><a class="btn ib sm" href="${downloadUrl(r.filename)}" download${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a></span></div>`;
@@ -1053,12 +1214,14 @@ async function pageReplays(p) {
     opponent: p.opponent || steamOf(p.opponent_name || ""), oname: p.oname || "",
     opponent_name: steamOf(p.opponent_name || "") ? "" : p.opponent_name || "", opponent_character: p.opponent_character !== undefined && p.opponent_character !== "" ? +p.opponent_character : -1,
     winner: p.winner || "", min_level: +p.min_level || 0, opponent_min_level: +p.opponent_min_level || 0,
-    from: p.from || "", to: p.to || "", sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0) };
+    from: p.from || "", to: p.to || "", sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0),
+    stage: p.stage !== undefined && p.stage !== "" ? +p.stage : -1, netplay: p.netplay === "0" || p.netplay === "1" ? p.netplay : "" };
   const state = () => ({ player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent: f.opponent, oname: f.oname, opponent_name: f.opponent_name,
     opponent_character: f.opponent_character >= 0 ? f.opponent_character : "", winner: f.winner, min_level: f.min_level || "",
-    opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "uploaded" ? "" : f.sort });
+    opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "uploaded" ? "" : f.sort,
+    stage: f.stage >= 0 ? f.stage : "", netplay: f.netplay });
   const set = ch => go("/replays", { ...state(), page: "", ...ch });
-  const extra = [f.winner, f.min_level, f.opponent_min_level, f.from || f.to].filter(Boolean).length;
+  const extra = [f.winner, f.min_level, f.opponent_min_level, f.from || f.to, f.stage >= 0, f.netplay].filter(Boolean).length;
   const leftName = f.character >= 0 ? charName(f.character) : f.pname || f.name || "the left side";
   const rightName = f.opponent_character >= 0 ? charName(f.opponent_character) : f.oname || f.opponent_name || "the right side";
   // A chosen account: its name (never the bare Steam ID), the filter underneath is the ID.
@@ -1097,11 +1260,17 @@ async function pageReplays(p) {
       <div class="field" style="margin-top:10px"><span class="cap small">RANK OF ${esc(rightName.toUpperCase())}, AT LEAST</span>${rankPick("fl2", f.opponent_min_level, "Any rank", 16)}</div>
       <div class="field" style="margin-top:10px"><span class="cap small">PLAYED BETWEEN</span><span style="display:flex;gap:6px">
         <input type="text" id="fd1" placeholder="YYYY-MM-DD" value="${esc(f.from)}" style="width:117px"><input type="text" id="fd2" placeholder="YYYY-MM-DD" value="${esc(f.to)}" style="width:117px"></span>
-        <span class="faint" id="fdbad" hidden>Dates as 2026-11-16.</span></div>`;
+        <span class="faint" id="fdbad" hidden>Dates as 2026-11-16.</span></div>
+      <div class="field" style="margin-top:10px"><span class="cap small">STAGE</span><select id="fst" style="width:240px">
+        <option value="">Any stage</option>${Object.entries(GAME.stages).sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => `<option value="${id}"${f.stage === +id ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+      <div class="field" style="margin-top:10px"><span class="cap small">PLAYED</span><select id="fnp" style="width:240px">
+        <option value="">Online or on one PC</option><option value="1"${f.netplay === "1" ? " selected" : ""}>Online</option><option value="0"${f.netplay === "0" ? " selected" : ""}>On one PC (local versus)</option></select></div>`;
     document.body.appendChild(pop);
     placePop(pop, $("#rfb"));
     openPop = pop;
     $("#fw").addEventListener("change", e => set({ winner: e.target.value }));
+    $("#fst").addEventListener("change", e => set({ stage: e.target.value }));
+    $("#fnp").addEventListener("change", e => set({ netplay: e.target.value }));
     bindRankPick("fl1", v => set({ min_level: v || "" }));
     bindRankPick("fl2", v => set({ opponent_min_level: v || "" }));
     const dateOk = v => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -1142,6 +1311,8 @@ async function pageReplays(p) {
   if (f.opponent_min_level) q.opponent_min_level = f.opponent_min_level;
   if (f.from) q.from = f.from;
   if (f.to) q.to = f.to + " 23:59:59";
+  if (f.stage >= 0) q.stage = f.stage;
+  if (f.netplay) q.netplay = f.netplay;
   q.sort = f.sort;
   try {
     const d = await api("/api/v2/replays" + qs(q));
@@ -1196,11 +1367,35 @@ function sideHtml(r, s) {
   if (!lv && r["p" + (3 - s) + "_level"]) lv = 1;
   const won = String(r.winner) === String(s - 1);
   const nm = id === "0" || !name ? `<span class="nm">${esc(name || "Offline player")}</span>` : `<a class="nm" href="#/player/${esc(id)}"${tipAttr("Click: their profile")}>${pname(name, id)}</a>`;
-  const sub = `${esc(charName(c))}${lv ? `  -  <span style="color:${rankColour(lv)}">${esc(rankName(lv))}</span>` : ""}`;
+  const col = r["p" + s + "_color"], sty = r["p" + s + "_stylish"];
+  const sub = `${esc(charName(c))}${lv ? `  -  <span style="color:${rankColour(lv)}">${esc(rankName(lv))}</span>` : ""}${sty ? ` <span class="tag"${tipAttr("Played with Stylish controls")}>Stylish</span>` : ""}`;
   const win = won ? '<span class="win">WIN</span>' : "";
+  // the left one is mirrored, so the two face each other
+  const art = `<span class="sideart"${tipAttr(charName(c) + (col != null ? ", " + colourName(col) : ""))}>${spr(c, "big" + (s === 1 ? " flip" : ""), col)}</span>`;
   return s === 1
-    ? `<div class="side"><img src="chars/${c}.png" alt="${esc(charName(c))}" loading="lazy"><div class="who">${nm}<div class="sl">${win ? win + " " : ""}${sub}</div></div></div>`
-    : `<div class="side r"><img src="chars/${c}.png" alt="${esc(charName(c))}" loading="lazy">${win}<div class="who">${nm}<div class="sl">${sub}</div></div></div>`;
+    ? `<div class="side">${art}<div class="who">${nm}<div class="sl">${win ? win + " " : ""}${sub}</div></div></div>`
+    : `<div class="side r">${art}${win}<div class="who">${nm}<div class="sl">${sub}</div></div></div>`;
+}
+// The stage between the two sides, with the music and the rules in its tooltip.
+function stageHtml(r, cls) {
+  const img = stageImg(r.stage);
+  const tip = [r.stage != null ? "Stage: " + stageName(r.stage) : "", r.bgm != null ? "Music: " + musicName(r.bgm) : "",
+    r.netplay === 0 ? "Played on one PC (local versus)" : r.netplay === 1 ? "Played online" : "",
+    r.rounds_to_win && r.rounds_to_win !== 2 ? `First to ${r.rounds_to_win} rounds` : "",
+    r.round_time === 0 ? "No round timer" : r.round_time && r.round_time !== 99 ? `${r.round_time} s rounds` : ""].filter(Boolean).join("\n");
+  return `<span class="${cls}"${img ? ` style="background-image:url(${img})"` : ""}${tipAttr(tip)}><span class="vs">VS</span></span>`;
+}
+// Rounds won by each side and the match length (the replay header), e.g. "2-1 · 2:41".
+function roundsText(r, me) {
+  // "<winner>:<frames>,..." (a string in the API: see docs/API_V2.md)
+  const list = typeof r.rounds === "string" && r.rounds ? r.rounds.split(",").map(x => { const [w, f] = x.split(":"); return { winner: +w, frames: +f }; }) : [];
+  r = { ...r, rounds: list };
+  if (!r.rounds.length) return { t: "", tip: "" };
+  const a = r.rounds.filter(x => x.winner === 1).length, b = r.rounds.filter(x => x.winner === 2).length;
+  const secs = Math.round((r.match_frames || 0) / 60), len = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const sc = me === 2 ? `${b}-${a}` : `${a}-${b}`;
+  const tip = r.rounds.map((x, i) => `Round ${i + 1}: ${x.winner === 0 ? "draw" : (r["p" + x.winner] || "Offline player") + " won"} (${Math.floor(x.frames / 3600)}:${String(Math.round(x.frames / 60) % 60).padStart(2, "0")})`).join("\n");
+  return { t: `${sc} &middot; ${len}`, tip: `Rounds ${sc}, ${len} of fighting\n${tip}` };
 }
 // byUpload: the list is in upload order, so the date shown is the upload's (the tooltip has both).
 function replayRow(r, byUpload) {
@@ -1208,9 +1403,10 @@ function replayRow(r, byUpload) {
   const tip = [p.tip ? "Played " + p.d + " " + p.t + ". " + p.tip : "", u ? `Uploaded ${u.d} ${u.t}, your time.` : ""].filter(Boolean).join("\n");
   const w = byUpload && u ? { d: u.d, t: u.t, tip } : { d: p.d, t: p.t, tip };
   const label = `${r.p1 || "Offline player"} (${charName(r.p1_toon)}) vs ${r.p2 || "Offline player"} (${charName(r.p2_toon)})`;
+  const rt = roundsText(r, 1);
   return `<div class="rep">
-    <div class="match">${sideHtml(r, 1)}<span class="vs">VS</span>${sideHtml(r, 2)}</div>
-    <div class="date"${tipAttr(w.tip)}><span>${esc(w.d)}</span><span class="t">${esc(w.t)}</span></div>
+    <div class="match">${sideHtml(r, 1)}${stageHtml(r, "stg")}${sideHtml(r, 2)}</div>
+    <div class="date"><span${tipAttr(w.tip)}>${esc(w.d)}</span><span class="t"${tipAttr(w.tip)}>${esc(w.t)}</span>${rt.t ? `<span class="meta"${tipAttr(rt.tip)}>${rt.t}${r.netplay === 0 ? ' &middot; <span class="tag">Local</span>' : ""}</span>` : ""}</div>
     <div class="acts">
       <a class="btn primary ib" href="${playUrl(r.filename)}" aria-label="Watch in-game: ${esc(label)}"${tipAttr(WATCH_TIP)}>${EYE}</a>
       <a class="btn ib" href="${downloadUrl(r.filename)}" download aria-label="Download the replay file"${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a>

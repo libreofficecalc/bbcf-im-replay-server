@@ -759,71 +759,70 @@ function drawCentreBlock(d, th, w, h, t) {
   drawCentrepiece(d, th, bx, h - 4, H, t);
 }
 
-// ---- head pieces on the character art ----
-const VIEWBOX = typeof CSS !== "undefined" && CSS.supports && CSS.supports("object-view-box", "inset(1px 0 0 0)");
-const PAD = VIEWBOX ? 40 : 0;   // sprite px of room above the art for the hat
-const SS = 3;                   // drawn at 3x, so the hat stays sharp on the big portraits
-const hatCache = new Map();     // "look:c" -> Promise<url>
-const CHAR_RE = /(?:^|\/)chars\/(\d+)\.png(?:$|\?)/;
+// ---- head pieces on the character art (Seasonal::HatOnSprite) ----
+// app.js draws every character picture as <span class="spr" data-c="c"><span class="art"><img></span></span>,
+// the .art box exactly the picture's shape (chars/<c>.png and the colour pictures share one cut). The
+// head piece is an <i class="th-hat"> laid over that box in percentages of it: on the head at any
+// size, in every browser (nothing clips it to the picture), and mirrored with the art (.spr.flip).
+const SPRITES = (window.GAME_DATA && window.GAME_DATA.sprites) || [];
+const HAT_SS = 6;               // canvas px per sprite px: sharp on the 150 px portraits
+const hatCache = new Map();     // "look:c" -> Promise<{url, l, t, w, h}> (percent of the picture)
 
-function spriteImage(c) {
-  return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = "chars/" + c + ".png"; });
-}
-function hatted(th, c) {
+function hatFor(th, c) {
   const key = th + ":" + c;
-  if (!hatCache.has(key)) hatCache.set(key, spriteImage(c).then(im => {
-    const cv = document.createElement("canvas");
-    cv.width = im.naturalWidth * SS; cv.height = (im.naturalHeight + PAD) * SS;
-    const ctx = cv.getContext("2d");
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(im, 0, PAD * SS, im.naturalWidth * SS, im.naturalHeight * SS);
-    ctx.scale(SS, SS);
-    const [hx, hy, hw, tilt] = HATS[c], [cx0, cy0] = CUT[c];
-    // HatOnSprite on an unmirrored sprite: the sprites face left, the back of the head is on the right.
-    drawHeadPiece(painter(ctx), th, hx * 160 - cx0, hy * 200 - cy0 + PAD, hw * 200, tilt, true);
-    return new Promise(res => cv.toBlob(b => res(URL.createObjectURL(b)), "image/png"));
-  }));
-  return hatCache.get(key);
+  if (hatCache.has(key)) return hatCache.get(key);
+  const [W, H] = SPRITES[c], [hx, hy, hw, tilt] = HATS[c], [cx0, cy0] = CUT[c];
+  // HatOnSprite on an unmirrored sprite: brim on the thumbnail's spot, the sprites face left so the
+  // back of the head is on the right; width a share of the 200 px thumbnail's height.
+  const bx = hx * 160 - cx0, by = hy * 200 - cy0, width = hw * 200;
+  const room = Math.ceil(width * 2.2);   // every head piece fits in this around its brim
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = room * 2 * HAT_SS;
+  const ctx = cv.getContext("2d");
+  ctx.scale(HAT_SS, HAT_SS);
+  drawHeadPiece(painter(ctx), th, room, room, width, tilt, true);
+  const px = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  let x0 = cv.width, y0 = cv.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) if (px[(y * cv.width + x) * 4 + 3]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const crop = document.createElement("canvas");
+  crop.width = x1 - x0 + 1; crop.height = y1 - y0 + 1;
+  crop.getContext("2d").drawImage(cv, -x0, -y0);
+  const box = { l: (bx + x0 / HAT_SS - room) / W * 100, t: (by + y0 / HAT_SS - room) / H * 100,
+    w: crop.width / HAT_SS / W * 100, h: crop.height / HAT_SS / H * 100 };
+  const p = new Promise(res => crop.toBlob(b => res({ ...box, url: URL.createObjectURL(b) }), "image/png"));
+  hatCache.set(key, p);
+  return p;
 }
 
-// PlaceOnSprite: no head piece when it would come out under 5 px wide.
-function hatFits(img, c) {
-  const bw = img.clientWidth, bh = img.clientHeight, nw = img.naturalWidth, nh = img.naturalHeight - (img.classList.contains("th-hat") ? PAD * SS : 0);
-  if (!bw || !bh || !nw || !nh) return null;
-  const k = img.classList.contains("th-hat") ? 1 / SS : 1;
-  const scale = Math.min(bw / (nw * k), bh / (nh * k));
-  return HATS[c][2] * 200 * scale >= 5;
+// PlaceOnSprite: no head piece when it would come out under 5 px wide, in screen pixels as in the
+// mod (so the small list icons stay bare there and here).
+function hatFits(c, artH) {
+  return HATS[c][2] * 200 / SPRITES[c][1] * artH * (window.devicePixelRatio || 1) >= 5;
 }
-
-function dressImage(img) {
-  const orig = img.dataset.thSrc || img.getAttribute("src") || "";
-  const m = CHAR_RE.exec(orig);
-  if (!m) return;
-  const c = +m[1];
-  if (!(c >= 0 && c < HATS.length)) return;
-  if (!look) { if (img.dataset.thSrc) undress(img); return; }
-  if (img.dataset.thLook === look) return;
-  const fits = hatFits(img, c);
-  if (fits === null) { if (!img.complete) img.addEventListener("load", () => dressImage(img), { once: true }); return; }
-  if (!fits) return;
-  const want = look;
-  img.dataset.thLook = want;
-  hatted(want, c).then(url => {
-    if (look !== want || img.dataset.thLook !== want) return;
-    if (!img.dataset.thSrc) img.dataset.thSrc = orig;
-    img.classList.add("th-hat");
-    if (PAD) img.style.objectViewBox = `inset(${PAD * SS}px 0 0 0)`;
-    img.src = url;
-  }).catch(() => { delete img.dataset.thLook; });
+function dressSprite(el) {
+  if (!el) return;
+  const c = +el.dataset.c, art = el.querySelector(".art") || el;
+  let hat = art.querySelector(":scope > .th-hat");
+  const artH = art.clientHeight;
+  if (!look || !(c >= 0 && c < HATS.length) || !SPRITES[c] || (artH && !hatFits(c, artH))) { if (hat) hat.remove(); return; }
+  if (!artH) return;   // not laid out yet: the ResizeObserver comes back when it is
+  const want = look + ":" + c;
+  if (hat && hat.dataset.k === want) return;
+  if (!hat) { hat = document.createElement("i"); hat.className = "th-hat"; hat.setAttribute("aria-hidden", "true"); art.appendChild(hat); }
+  hat.dataset.k = want;
+  hatFor(look, c).then(h => {
+    if (hat.dataset.k !== want) return;
+    hat.style.cssText = `left:${h.l.toFixed(3)}%;top:${h.t.toFixed(3)}%;width:${h.w.toFixed(3)}%;height:${h.h.toFixed(3)}%;background-image:url(${h.url})`;
+  });
 }
-function undress(img) {
-  img.src = img.dataset.thSrc;
-  delete img.dataset.thSrc; delete img.dataset.thLook;
-  img.classList.remove("th-hat");
-  img.style.objectViewBox = "";
-}
+const sprObserver = "ResizeObserver" in window ? new ResizeObserver(es => es.forEach(e => dressSprite(e.target.closest(".spr")))) : null;
 function dressAll(root) {
-  (root || document).querySelectorAll("img").forEach(dressImage);
+  const all = [...(root || document).querySelectorAll(".spr[data-c]")];
+  if (root && root.matches && root.matches(".spr[data-c]")) all.push(root);
+  for (const el of all) {
+    if (!el.dataset.thw && sprObserver) { el.dataset.thw = "1"; sprObserver.observe(el.querySelector(".art") || el); }
+    dressSprite(el);
+  }
 }
 
 // ---- the head piece on avatars (HatOnSquare: brim at 36% / 24% of the square, 52% wide) ----
@@ -972,6 +971,42 @@ function armGreeting() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The dev switcher: every look, any date (what "Follow the season" and the greeting see), the
+// effects. Shown with ?dev=1 or when the page is opened from this PC (localhost), never to visitors.
+// It works through the test links (?theme=, ?date=, ?fx=, ?greet=), so a reload shows exactly what a
+// visitor on that day would see.
+const DEV = query.get("dev") === "1" || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+function devPanel() {
+  let hidden = false; try { hidden = sessionStorage.getItem("bbcf.devHidden") === "1"; } catch (e) { /* private window */ }
+  if (!DEV || hidden) return;
+  const el = document.createElement("div");
+  el.className = "th-dev";
+  const iso = `${Y}-${String(M).padStart(2, "0")}-${String(D).padStart(2, "0")}`;
+  el.innerHTML = `<b>DEV</b>
+    <label>Look <select data-k="theme"><option value="">(the visitor's choice)</option>
+      ${["auto", "off", ...LOOKS].map(k => `<option value="${k}"${urlMode === k ? " selected" : ""}>${k === "auto" ? "Follow the season" : NAMES[k]}</option>`).join("")}</select></label>
+    <label>Date <input type="date" data-k="date" value="${query.has("date") ? iso : ""}"></label>
+    <span class="faint">${query.has("date") ? "" : "today: "}${NAMES[DATE_LOOK] || "no season"}</span>
+    <label><input type="checkbox" data-k="fx"${effects ? " checked" : ""}> Effects</label>
+    <select data-k="greet"><option value="">Greeting...</option>${LOOKS.map(k => `<option value="${k}">${NAMES[k]}</option>`).join("")}</select>
+    <button type="button" data-k="hide" title="Hide (until this tab is closed)">x</button>`;
+  document.body.appendChild(el);
+  const apply = (k, v) => {
+    const u = new URL(location.href);
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) u.searchParams.set("dev", "1");
+    if (v === "" || v == null) u.searchParams.delete(k); else u.searchParams.set(k, v);
+    if (k !== "greet") u.searchParams.delete("greet");
+    location.replace(u.toString());
+  };
+  el.addEventListener("change", e => {
+    const k = e.target.dataset.k;
+    if (k === "fx") apply("fx", e.target.checked ? "1" : "0");
+    else if (k) apply(k, e.target.value);
+  });
+  el.querySelector('[data-k="hide"]').addEventListener("click", () => { try { sessionStorage.setItem("bbcf.devHidden", "1"); } catch (e) { /* */ } el.remove(); });
+}
+
+// ---------------------------------------------------------------------------------------------
 function start() {
   const icons = document.querySelector(".head .icons");
   if (icons) {
@@ -992,21 +1027,12 @@ function start() {
   if (reducedMotion.addEventListener) reducedMotion.addEventListener("change", () => { if (!raf) frame(); });
   new MutationObserver(list => {
     if (!look) return;
-    for (const m of list) {
-      if (m.type === "attributes") {
-        // app.js pointed a picture somewhere new: forget the hat it had and dress it again
-        const img = m.target;
-        if ((img.getAttribute("src") || "").startsWith("blob:")) continue;
-        delete img.dataset.thSrc; delete img.dataset.thLook;
-        img.classList.remove("th-hat"); img.style.objectViewBox = "";
-        dressImage(img);
-        continue;
-      }
-      m.addedNodes.forEach(n => { if (n.nodeType !== 1) return; if (n.tagName === "IMG") dressImage(n); else if (n.querySelector) n.querySelectorAll("img").forEach(dressImage); });
-    }
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+    for (const m of list) m.addedNodes.forEach(n => { if (n.nodeType === 1) dressAll(n); });
+  }).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("resize", () => dressAll());   // devicePixelRatio (zoom) moves the 5 px line
   refresh();
   armGreeting();
+  devPanel();
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
