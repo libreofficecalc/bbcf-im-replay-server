@@ -37,6 +37,8 @@ class ReplayOrm(db.Model):
         round_winners = db.Column(SMALLINT(unsigned=True))
         round_frames = db.Column(VARBINARY(12))
         match_frames = db.Column(MEDIUMINT(unsigned=True))
+        # the mod version that recorded it (migrations/013, backend/im_version.py); NULL = not sent
+        im_version = db.Column(SMALLINT(unsigned=True))
 
 
 HEADER_COLUMNS = ("stage", "bgm", "rounds_to_win", "round_time", "netplay", "p1_color", "p2_color",

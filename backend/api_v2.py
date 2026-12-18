@@ -35,6 +35,7 @@ import mariadb
 
 from credentials.config import Config
 from replay_header import round_list
+from im_version import text as im_version_text
 
 api_v2 = Blueprint("api_v2", __name__)
 
@@ -43,7 +44,7 @@ COUNT_CAP = 10000   # "10,000+": a count never reads more than this
 COLUMNS = ("filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, "
            "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz, "
            "stage, bgm, rounds_to_win, round_time, netplay, p1_color, p2_color, p1_flags, p2_flags, "
-           "rounds_played, round_winners, round_frames, match_frames")
+           "rounds_played, round_winners, round_frames, match_frames, im_version")
 
 
 # No API query may run longer than this: a search too broad for the indexes is refused (503)
@@ -130,6 +131,8 @@ def row_out(r):
         if f"{side}_flags" in d:
             f = d.pop(f"{side}_flags")
             d[f"{side}_stylish"] = None if f is None else bool(f & 0x02)
+    if "im_version" in d:   # the mod version that recorded it, "9.0" (migrations/013); null = not sent
+        d["im_version"] = im_version_text(d["im_version"])
     return d
 
 

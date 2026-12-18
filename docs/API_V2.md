@@ -203,6 +203,30 @@ The names of stages and music are the mod's (`src/Game/StageCatalog.cpp`,
 `frontend/web/gamedata.js` with the stage pictures (`frontend/web/img/stages/<id>.webp`, the game's
 stage select art, ~17 KB each).
 
+## Mod version of each replay (2026-12-18, migration 013)
+
+From mod 9.0 on, an upload carries the version of the mod that recorded it in the
+`X-BBCF-IM-Version` request header (`9.0`, `9.0.1`). The 64 KiB body is unchanged, so the
+current production code (which reads only `request.data`) and every older mod keep working. The
+mod has one upload path and it sends the replay the game has just recorded, so the running
+version is the recording version; a mod that some day uploads old files from disk must not send
+the header for them.
+
+- `migrations/013_im_version.sql` (undo: `undo_013.sql`): `replay_metadata.im_version SMALLINT
+  UNSIGNED NULL` (instant), stored as `major * 1000 + minor * 10 + patch` (9.0 = 9000, 9.0.1 =
+  9001, 9.10 = 9100), and `im_version_days (day, im_version, uploads)`, one row per UTC day and
+  version, counted by every stored upload. No backfill: NULL means not sent (every replay from
+  before, every mod before 9.0).
+- `backend/im_version.py`: the header is accepted only as `[v]<major>.<minor>[.<patch>]` (major
+  9-64, minor 0-99, patch 0-9, at most 16 characters); anything else is stored as NULL. Reading
+  it never fails an upload, and a failed `im_version_days` count never undoes the other summaries.
+- `/api/v2/replays` rows (every endpoint that returns them) add `im_version`: `"9.0"` or null.
+- `GET /api/v2/stats/im_versions?days=90` (1-3650): `{"since", "versions": [{"version",
+  "replays"}], "days": [{"day", "version", "replays"}]}`, newest version first. One replay counts
+  once (the first upload of a match; the opponent's copy of the same match is not stored again).
+  Reads only `im_version_days` (a few rows per day). Deploy order: the migration before the code
+  (the new code writes the column on every upload).
+
 ## Rollout
 
 `deploy/README.md`: `deploy/make_package.sh` builds one archive; on the server `sudo bash

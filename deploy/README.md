@@ -110,15 +110,17 @@ order, the database before the code (the new code reads the new columns and tabl
    `migrations/011_player_rank_days.sql`: the profile's summary tables (a few minutes each).
 5. `migrations/012_rivalries_and_tastes.sql`: rivalries (seconds) and match-setting favourites (one
    read of the replay table: 13 minutes on the local copy). Online.
+   Then `migrations/013_im_version.sql`: the mod version column (instant) and its small daily
+   table. It must run before the code below, which writes that column on every upload.
 6. Code: `backend/` (`app.py`, `models.py`, `api_v2.py`, `stats.py`, `steam_profiles.py`,
-   `web.py`, `replay_header.py`), `frontend/website.py` and the whole `frontend/web/` folder
+   `web.py`, `replay_header.py`, `im_version.py`), `frontend/website.py` and the whole `frontend/web/` folder
    (with `gamedata.js`, `img/colors/` and `img/stages/`). Restart both services.
 7. Check: `/api/v2/capabilities` lists `player_profile`, `match_settings`, `rivalries`, `tastes`;
    `/api/v2/stats/rivalries` answers; a replay row has `stage` and `p1_color`.
 
 Uploads that arrive between step 5 and step 6 are not counted in 012's tables (the old code does
 not know them); running step 5 again after step 6 counts everything (its INSERTs replace the
-counts). Undo: the old code back first, then `undo_012.sql`, `undo_011.sql`, `undo_010.sql`,
+counts). Undo: the old code back first, then `undo_013.sql`, `undo_012.sql`, `undo_011.sql`, `undo_010.sql`,
 `undo_009.sql`, in that order.
 
 ## Undo

@@ -12,6 +12,7 @@ from models import ReplayOrm
 from api_v2 import api_v2, record_summaries
 from replay_header import parse_header, match_time
 from models import HEADER_COLUMNS
+import im_version
 from web import web
 from sqlalchemy.exc import SQLAlchemyError
 from flask_limiter import Limiter
@@ -52,6 +53,7 @@ from stats import stats
 app.register_blueprint(stats)
 from steam_profiles import steam
 app.register_blueprint(steam)
+app.register_blueprint(im_version.im_versions)
 
 
 @app.before_request
@@ -227,6 +229,7 @@ def db_insert(replay_metadata):
                                 p1_level = replay_metadata['p1_level'],
                                 p2_level = replay_metadata['p2_level'],
                                 upload_datetime_ = uploaded,
+                                im_version = replay_metadata.get('im_version'),
                                 **{k: replay_metadata.get(k) for k in HEADER_COLUMNS}
                                 )
                         db.session.add(new_row)
@@ -240,6 +243,7 @@ def db_insert(replay_metadata):
                                         for attempt in range(3):
                                                 try:
                                                         record_summaries(conn.cursor(), replay_metadata)
+                                                        im_version.record(conn.cursor(), replay_metadata.get('im_version'), uploaded)
                                                         conn.commit()
                                                         break
                                                 except mariadb.Error as e:
@@ -267,6 +271,9 @@ def upload_file():
         fname = get_hashed_filename(data)
 #        md5 = fsave_data(data)
         replay_metadata = parse_replay_metadata(data,fname)
+        # the mod version that recorded it (9.0 on, a header: the body is the same for every
+        # server); anything implausible is stored as no version, never fails the upload
+        replay_metadata['im_version'] = im_version.parse(request.headers.get(im_version.HEADER))
         #This is like this currently cause the hook currently triggers twice(?) per match per player, the first trigger is invalid, so I need the second one to work
         #db_insert(replay_metadata)
         if db_insert(replay_metadata):
