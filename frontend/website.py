@@ -61,7 +61,7 @@ def install(server):
     def site_index():
         return _file("index.html")
 
-    @server.route("/<any(app.css, app.js, favicon.ico, logo.png):name>")
+    @server.route("/<any(app.css, app.js, themes.css, themes.js, favicon.ico, logo.png):name>")
     def site_file(name):
         return _file(name)
 

@@ -1,0 +1,130 @@
+/* The mod's seasonal looks (src/Overlay/Seasonal.cpp, src/Overlay/Window/DbTheme.cpp) on the website.
+   themes.js picks the look (the same date rules as the mod, or the visitor's choice) and sets
+   <html data-theme="...">; this file holds each look's palette and the few places app.css spells the
+   usual blue out by hand. Like the mod, only the page's own chrome changes: rank colours, win / loss
+   colours, character art and the rate bars keep their meaning and their colours.
+
+   Palettes: DbTheme::MakeChristmas (Christmas and New Year) and DbTheme::MakeSeasonal (the others:
+   the look's accent, surfaces lifted from its window colour, text unchanged). */
+
+:root { --accent-rgb: 69, 143, 245; }
+
+html[data-theme="christmas"], html[data-theme="newyear"] {
+  --accent: rgb(204, 43, 56);          /* .80 .17 .22 */
+  --accent-hover: rgb(230, 69, 76);    /* .90 .27 .30 */
+  --accent-rgb: 204, 43, 56;
+  --soft: rgb(199, 181, 178);          /* .78 .71 .70 */
+  --faint: rgb(143, 122, 120);         /* .56 .48 .47 */
+  --bg: rgb(19, 14, 14);               /* .075 .055 .055 */
+  --panel: rgb(30, 22, 22);            /* .118 .086 .086 */
+  --row: rgb(36, 26, 26);              /* .140 .100 .100 */
+  --row-hover: rgb(51, 33, 33);        /* .200 .130 .130 */
+  --field: rgb(48, 32, 32);            /* .190 .125 .125 */
+  --field-hover: rgb(64, 41, 41);      /* .250 .160 .160 */
+  --line: rgb(82, 56, 51);             /* .32 .22 .20 */
+  --track: rgb(51, 33, 33);            /* .20 .13 .13 */
+  --title-hi: #ffe3e0;
+}
+html[data-theme="easter"] {           /* pastel lavender (.58 .44 .84) on window colour .068 .062 .082 */
+  --accent: rgb(148, 112, 214);
+  --accent-hover: rgb(183, 142, 255);
+  --accent-rgb: 148, 112, 214;
+  --bg: rgb(17, 16, 21);
+  --panel: rgb(27, 25, 32);
+  --row: rgb(32, 29, 39);
+  --row-hover: rgb(45, 41, 54);
+  --field: rgb(43, 40, 52);
+  --field-hover: rgb(55, 51, 67);
+  --line: rgb(73, 66, 88);
+  --track: rgb(45, 41, 54);
+  --title-hi: #ece2ff;
+}
+html[data-theme="anniversary"] {      /* gold (.86 .62 .16) on deep purple .068 .058 .082 */
+  --accent: rgb(219, 158, 41);
+  --accent-hover: rgb(255, 195, 60);
+  --accent-rgb: 219, 158, 41;
+  --bg: rgb(17, 15, 21);
+  --panel: rgb(27, 23, 32);
+  --row: rgb(32, 27, 39);
+  --row-hover: rgb(45, 38, 54);
+  --field: rgb(43, 37, 52);
+  --field-hover: rgb(55, 47, 67);
+  --line: rgb(73, 62, 88);
+  --track: rgb(45, 38, 54);
+  --title-hi: #fff1cf;
+}
+html[data-theme="halloween"] {        /* pumpkin orange (.92 .46 .10) on .060 .050 .070 */
+  --accent: rgb(235, 117, 26);
+  --accent-hover: rgb(255, 148, 42);
+  --accent-rgb: 235, 117, 26;
+  --bg: rgb(15, 13, 18);
+  --panel: rgb(24, 20, 28);
+  --row: rgb(28, 24, 33);
+  --row-hover: rgb(40, 33, 46);
+  --field: rgb(38, 32, 45);
+  --field-hover: rgb(49, 41, 57);
+  --line: rgb(64, 54, 75);
+  --track: rgb(40, 33, 46);
+  --title-hi: #ffe6cc;
+}
+
+/* ---- the usual blue that app.css writes out by hand (Seasonal::Accent: a blue accent becomes the look's) ---- */
+html[data-theme]:not([data-theme="off"]) .topbar { background: linear-gradient(180deg, rgba(var(--accent-rgb), .10), rgba(0, 0, 0, 0) 85%); }
+html[data-theme]:not([data-theme="off"]) .brand .logo { filter: drop-shadow(0 4px 18px rgba(var(--accent-rgb), .35)); }
+html[data-theme]:not([data-theme="off"]) .title { background-image: linear-gradient(100deg, #ffffff 0%, var(--title-hi) 45%, var(--accent-hover) 100%); text-shadow: 0 0 1px rgba(var(--accent-rgb), .15); }
+html[data-theme]:not([data-theme="off"]) .pop .any:hover, html[data-theme]:not([data-theme="off"]) .pop .any.on,
+html[data-theme]:not([data-theme="off"]) .rlist button:hover, html[data-theme]:not([data-theme="off"]) .rlist button.first,
+html[data-theme]:not([data-theme="off"]) .menu button:hover, html[data-theme]:not([data-theme="off"]) .menu a:hover { background: rgba(var(--accent-rgb), .25); }
+html[data-theme]:not([data-theme="off"]) .cgrid button.on { background: rgba(var(--accent-rgb), .35); }
+html[data-theme]:not([data-theme="off"]) .card.click:hover { box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), .7); }
+html[data-theme]:not([data-theme="off"]) .fchip.on { background: rgba(var(--accent-rgb), .22); }
+html[data-theme]:not([data-theme="off"]) .hb:hover { background: rgba(var(--accent-rgb), .08); }
+html[data-theme]:not([data-theme="off"]) .lrow.on { background: rgba(var(--accent-rgb), .16); }
+html[data-theme]:not([data-theme="off"]) .idchip { background: rgba(0, 0, 0, .3); }
+html[data-theme]:not([data-theme="off"]) .rbar > b { background: var(--faint); opacity: .7; }
+/* the rank history chart (app.js draws its strokes in the usual colours) */
+html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(69,143,245)"] { stroke: var(--accent); }
+html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(51,61,77)"] { stroke: var(--line); }
+html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(115,128,148)"] { stroke: var(--faint); }
+html[data-theme]:not([data-theme="off"]) .chart [fill="rgb(115,128,148)"] { fill: var(--faint); }
+
+/* ---- the decorations (themes.js draws them; nothing here takes a click) ---- */
+/* Behind the page: the falling snow / petals / leaves / confetti, fog, bats, fireworks, the drift
+   along the bottom and the Halloween cobwebs. The page's own boxes stay solid on top of it. */
+#th-back { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+/* On top of the page's top edge: the string of lights, the snow or grass on it, the corner hat. */
+#th-roof { position: absolute; left: 0; top: 0; width: 100%; pointer-events: none; z-index: 20; }
+html.th-on body > *:not(#th-back):not(#th-roof):not(#tip):not(#modal):not(.menu):not(.th-greet) { position: relative; z-index: 1; }
+html.th-on .topbar { padding-top: 18px; }
+/* the centrepiece of the F1 menu (tree, egg basket, cake, pumpkin patch), in the header's free space */
+.th-centre { flex: 1; align-self: stretch; min-width: 0; display: flex; justify-content: center; pointer-events: none; }
+.th-centre canvas { height: 116px; width: 380px; margin-top: -10px; }
+@media (max-width: 1000px) { .th-centre { display: none; } }
+
+/* Head pieces on the character art: themes.js swaps the picture for one with the hat drawn on, taller
+   by the room the hat needs, and shows only the character's own part of it, so nothing moves. */
+img.th-hat { overflow: visible; overflow-clip-margin: content-box 40px; }
+/* Head pieces on avatars (Seasonal::HatOnSquare: the top-left corner) */
+html.th-on .avatar { position: relative; overflow: visible; }
+html.th-on .avatar > img { border-radius: inherit; }
+html.th-on .avatar::after { content: ""; position: absolute; pointer-events: none; z-index: 1;
+  left: var(--hat-l); top: var(--hat-t); width: var(--hat-w); height: var(--hat-h); background: var(--hat-img) no-repeat 0 0 / 100% 100%; }
+
+/* ---- the look picker (Settings > SeasonalThemes / SeasonalSnow) ---- */
+.th-pick svg { width: 20px; height: 20px; }
+.th-menu { min-width: 250px; }
+.th-menu button { display: flex !important; align-items: center; gap: 10px; }
+.th-menu .sw { width: 14px; height: 14px; border-radius: 50%; flex: none; border: 1px solid rgba(255, 255, 255, .25); }
+.th-menu .on::after { content: "\2713"; margin-left: auto; color: var(--accent-hover); }
+.th-menu .note { color: var(--faint); font-size: .85em; margin-left: auto; padding-left: 10px; }
+.th-menu .on .note { display: none; }
+
+/* ---- the greeting on the day itself (Seasonal::DrawGreeting) ---- */
+.th-greet { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(0, 0, 0, .75); padding: 16px; }
+.th-greet .box { position: relative; width: min(620px, 100%); height: 420px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); overflow: visible; }
+.th-greet canvas { position: absolute; left: -40px; top: -40px; width: calc(100% + 80px); height: calc(100% + 40px); pointer-events: none; }
+.th-greet .txt { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding: 26px 28px 22px; text-align: center; }
+.th-greet h2 { margin: 0; font-size: 2.2em; font-weight: 800; font-style: italic; }
+.th-greet .yr { font-size: 3.4em; font-weight: 800; line-height: 1; color: rgb(255, 219, 115); }
+.th-greet .msg { margin-top: auto; color: var(--text); }
+.th-greet .btn { margin-top: 14px; min-width: 9em; }

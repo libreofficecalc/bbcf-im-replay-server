@@ -45,7 +45,7 @@ const MonthLabel = ym => { const [y, m] = ym.split("-"); return MONTHS[+m - 1] +
 
 // DbTheme::RateColour: 35% and below fully bad, 65% and above fully good, soft text at 50%
 function rateColour(rate) {
-  const bad = [242, 115, 102], soft = [168, 181, 201], good = [92, 209, 133];
+  const bad = [242, 115, 102], soft = (window.BBTheme && window.BBTheme.soft) || [168, 181, 201], good = [92, 209, 133];   // soft follows the look (themes.js)
   const t = Math.max(0, Math.min(1, (rate - 0.35) / 0.30));
   const [a, b, k] = t < 0.5 ? [bad, soft, t * 2] : [soft, good, (t - 0.5) * 2];
   return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(",")})`;

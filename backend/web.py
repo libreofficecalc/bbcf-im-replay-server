@@ -11,7 +11,7 @@ from pathlib import Path
 from flask import Blueprint, abort, send_from_directory
 
 WEB_DIR = (Path(__file__).resolve().parent.parent / "frontend" / "web").resolve()
-FILES = {"index.html", "app.css", "app.js", "favicon.ico", "logo.png"} | {"chars/%d.png" % c for c in range(36)}
+FILES = {"index.html", "app.css", "app.js", "themes.css", "themes.js", "favicon.ico", "logo.png"} | {"chars/%d.png" % c for c in range(36)}
 
 web = Blueprint("web", __name__)
 
