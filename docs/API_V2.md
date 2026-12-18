@@ -155,7 +155,7 @@ What changed:
   local copy under load) and kept current by `record_summaries`. `/history` and "first reached"
   read it instead of a player's whole range of the replay indexes.
 - `/profile` also returns `rank_history` (the chart of the chosen / highest-ranked / most played
-  character, same format as `/history`) and `steam` (stored Steam names and avatars of the player
+  character, same format as `/history`; dropped 2026-12-18, see "Rank over time" below) and `steam` (stored Steam names and avatars of the player
   and the opponents listed).
 - The rank standing ("Top 3% of ...") comes from per-rank counts worked out at most every 10 minutes
   per worker, not a 61k-row pass per profile.
@@ -246,6 +246,27 @@ the header for them.
   upload_datetime_) and (netplay, stage, upload_datetime_). Without them a rare rules value (a
   60 s timer) or local versus on one stage reads the whole table and can hit the 5 s statement
   limit on a cold cache. Not applied to the local copy yet.
+
+## Rank over time, match by match (2026-12-18)
+
+The profile's chart is one line through every ranked match (it was two lines over stretches of
+days from `player_rank_days`: the last rank and the highest rank of each stretch).
+
+- `GET /api/v2/players/<steamid>/rank_series[?character=<n>]`: every match where the player's own
+  rank is in the replay, oldest first, as columns: `t0` (unix time of the first, UTC), `dt`
+  (seconds since the match before), `lv` (their rank), `oc` / `ol` (the opponent's character and
+  rank, 0 unknown), `w` (a "1"/"0" string, won), and without `character` also `ch` (their
+  character). Gzip when asked (the mod's WinHTTP and every browser do). Read from the covering
+  player indexes (`idx_pN_player` per character, `idx_pN_steam_date` for all), no table rows and no
+  new index or summary.
+- Measured locally: Kam (8,828 ranked matches) 144 KB / 23.6 KB gzip, 45-55 ms on the server
+  warm (Kokonoe alone: 7,840, 105 KB / 20.9 KB, 27-32 ms); the 12k-replay account (11,342) 189 KB /
+  29.8 KB, 38-43 ms. Cold: 29-61 index pages, 0.7-4.7 s on this disk (~45 ms per random page
+  read here; the server's SSD reads them in a few ms each); the query alone is 13-19 ms warm.
+- `/profile` no longer returns `rank_history` (it cost a `player_rank_days` read on every profile).
+  `/history` stays for mod builds from before this change. `player_rank_days` stays: "first
+  reached" (the highest rank's date, per character) reads it.
+- `/api/v2/capabilities` adds `"rank_series": 1`; the mod draws the new chart only then.
 
 ## Rollout
 

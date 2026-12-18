@@ -6,17 +6,18 @@ except:
   - /api/v2/stats/overview: database-wide numbers, worked out at most once an hour by the
     first request that finds them stale (one at a time: GET_LOCK) and read from stats_cache by
     everyone else, so a thousand visitors cost what one does;
-  - /api/v2/players/<id>/history: one player's own replays, read from the player index only.
+  - /api/v2/players/<id>/rank_series: one player's ranked matches, read from the player indexes only.
 
 Characters are numbers (the game's order: 0 Ragna ... 35 Es); ranks are the visible rank,
 1-35 = LV1-LV35, 36 Leader, 37 Hero, 38 Kisshin, 39 Hades, 40 Ruler. Win rates come with the
 games they are from; leaderboards sort by a confidence-adjusted rate (the lower end of the Wilson
 interval) so that 3 wins out of 3 does not beat 70 out of 100.
 """
+import gzip
 import json
 import threading
 from datetime import datetime, timedelta
-from flask import Blueprint, request, jsonify, abort
+from flask import Blueprint, Response, request, jsonify, abort
 import mariadb
 
 from api_v2 import connect, arg_int, escape_like, RIVALRY_MIN_GAMES
@@ -358,6 +359,49 @@ def rank_history(cur, steamid, character, points=120, year=None):
     return {"steamid64": str(steamid), "games": total, "first": days[0][0].isoformat(), "points": out, "years": out_years}
 
 
+@stats.route("/api/v2/players/<int:steamid>/rank_series")
+def player_rank_series(steamid):
+    """Every ranked match of a player, oldest first: the profile's "Rank over time" chart draws one
+    line through them. character optional (without it: every character, and "ch" says which).
+    A match is ranked when the player's own rank is in the replay (p1_level / p2_level > 0); its
+    time is datetime_ (UTC). Columns, one entry per match (compact: thousands of matches):
+      t0  unix time of the first match;  dt  seconds since the match before (dt[0] = 0)
+      lv  their rank (1-40);  oc  the opponent's character;  ol  the opponent's rank (0 unknown)
+      w   "1" won / "0" lost, one character per match;  ch  their character (no character only)
+    Read from the covering player indexes (two range reads, no table rows): 9k matches are about
+    60 index pages, ~15 ms warm. Gzip when the client takes it (about 5 times smaller)."""
+    character = arg_int("character", 0, CHARACTERS - 1)
+    cur = connect().cursor()
+    got = []
+    for me, them in ((1, 2), (2, 1)):
+        cols = (f"TIMESTAMPDIFF(SECOND, '1970-01-01', datetime_), p{me}_level, p{them}_toon, "
+                f"COALESCE(p{them}_level, 0), winner = {me - 1}, p{me}_toon")
+        if character is None:
+            cur.execute(f"SELECT {cols} FROM replay_metadata FORCE INDEX (idx_p{me}_steam_date) "
+                        f"WHERE p{me}_steamid64 = ? AND datetime_ IS NOT NULL AND p{me}_level > 0", (steamid,))
+        else:
+            cur.execute(f"SELECT {cols} FROM replay_metadata FORCE INDEX (idx_p{me}_player) "
+                        f"WHERE p{me}_steamid64 = ? AND p{me}_toon = ? AND datetime_ IS NOT NULL AND p{me}_level > 0",
+                        (steamid, character))
+        got += cur.fetchall()
+    got.sort()
+    out = {"steamid64": str(steamid), "character": character, "count": len(got), "t0": got[0][0] if got else None,
+           "dt": [], "lv": [], "oc": [], "ol": [], "w": ""}
+    prev, won = got[0][0] if got else 0, []
+    for t, lv, oc, ol, w, ch in got:
+        out["dt"].append(t - prev); prev = t
+        out["lv"].append(lv); out["oc"].append(oc); out["ol"].append(ol); won.append("1" if w else "0")
+    out["w"] = "".join(won)
+    if character is None:
+        out["ch"] = [r[5] for r in got]
+    body = json.dumps(out, separators=(",", ":")).encode()
+    headers = {"Cache-Control": "public, max-age=300", "Vary": "Accept-Encoding"}
+    if "gzip" in (request.headers.get("Accept-Encoding") or ""):
+        body = gzip.compress(body, compresslevel=6)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, mimetype="application/json", headers=headers)
+
+
 # ---- leaderboards ---------------------------------------------------------------------------
 
 @stats.route("/api/v2/leaderboard")
@@ -436,6 +480,9 @@ def capabilities():
         # and recorder_name (who uploaded it, by name)
         "rivalry_search": 1,
         "replay_filters": 2,
+        # /players/<id>/rank_series: every ranked match (the rank chart's one line); the profile no
+        # longer carries "rank_history" (older clients ask /history, still answered)
+        "rank_series": 1,
     })
 
 
@@ -652,13 +699,8 @@ def player_profile(steamid):
     cur.execute("SELECT kind, k1, k2, games FROM player_tastes WHERE steamid64 = ? ORDER BY games DESC", (steamid,))
     tastes = [[int(x) for x in r] for r in cur.fetchall()]
 
-    # The rank chart's character (the one chosen, else the highest ranked, else the most played)
-    # and its points, so the page draws it without another call; other years or characters: /history.
-    chart_char = character if character is not None else best["character"] if best else chars[0]["character"] if chars else None
+    # The rank chart is /rank_series (every ranked match), asked for by the page itself.
     extra = {}
-    if chart_char is not None:
-        extra["rank_history"] = {"character": chart_char, "why": "chosen" if character is not None else "best" if best else "most",
-                                 **rank_history(cur, steamid, chart_char)}
     # Steam names and avatars of everyone on the page that the server already knows.
     extra["steam"] = known_steam(cur, [steamid] + [int(o["steamid64"]) for o in opponents])
 

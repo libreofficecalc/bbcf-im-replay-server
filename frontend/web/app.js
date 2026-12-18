@@ -906,7 +906,7 @@ async function pagePlayer(id, p) {
   const tok = renderSeq;
   view().innerHTML = loadingHtml;
   const sel = p.character !== undefined && p.character !== "" ? +p.character : -1;
-  // One call: the profile, the rank chart's points and the Steam names the server knows.
+  // One call: the profile and the Steam names the server knows (the rank chart asks for its own).
   const pr = await api(`/api/v2/players/${encodeURIComponent(id)}/profile${sel >= 0 ? "?character=" + sel : ""}`);
   if (!current(tok)) return;
   steamSeed(pr.steam);
@@ -1021,9 +1021,7 @@ async function pagePlayer(id, p) {
   profileMatchups(ctx);
   profileChars(id, pr, sel);
   profileOpponents(ctx);
-  const rh = pr.rank_history;
-  const chartChar = rh ? rh.character : sel >= 0 ? sel : (br ? br.character : (chars[0] ? chars[0].character : 0));
-  profileRanks(id, chartChar, sel < 0 ? (br ? "best" : "most") : "", rh);
+  profileRanks(ctx);
   // The match history is the only part read from the replays themselves: asked for when it is
   // about to come into view (at once on a tall screen).
   whenVisible($("#phist"), () => profileHistory(id, pr, sel));
@@ -1224,76 +1222,222 @@ function histRow(r, id) {
     <span class="ha"><a class="btn ib sm" href="${playUrl(r.filename)}"${tipAttr(WATCH_TIP)}>${EYE}</a><a class="btn ib sm" href="${downloadUrl(r.filename)}" download${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a></span></div>`;
 }
 
-// Rank over time. Two lines over the same stretches of their games (/history, from the per-day
-// summary): the solid one is the rank of the last ranked game of each stretch (where they
-// stood), the faint one the highest rank seen in that stretch (how high they got).
-async function profileRanks(id, sel, best, first) {
-  const el = $("#prank");
+// Rank over time: one line through every ranked match (/rank_series), oldest to newest. With
+// "All characters" each ranked character keeps its own line (ranks are per character: one line
+// hopping between two characters' ranks every other match would be a solid block).
+//
+// The x axis is the match number, not the calendar: every match gets the same width, so a busy
+// month is as readable as a quiet one; two weeks or more without ranked games is a narrow break with
+// how long it lasted, so time off shows without taking up the chart. Dates label the axis.
+// Thousands of matches: the line is drawn per pixel column (first, lowest, highest and last rank
+// of the matches in it), the hover finds the exact match.
+const RANK_GAP = 14 * 86400;   // seconds between two matches that count as time off
+const CHAR_LINE = ["rgb(69,143,245)", "rgb(240,160,70)", "rgb(92,209,133)", "rgb(214,112,214)"];
+
+function rankSeries(s) {
+  const n = s.count || 0, t = new Array(n), out = { n, t, lv: s.lv, oc: s.oc, ol: s.ol, w: s.w, ch: s.ch || null };
+  let at = s.t0 || 0;
+  for (let i = 0; i < n; ++i) { at += s.dt[i]; t[i] = at; }
+  return out;
+}
+function rankSlice(s, keep) {   // the matches whose index passes keep(i)
+  const idx = []; for (let i = 0; i < s.n; ++i) if (keep(i)) idx.push(i);
+  const pick = a => a ? idx.map(i => a[i]) : null;
+  return { n: idx.length, t: pick(s.t), lv: pick(s.lv), oc: pick(s.oc), ol: pick(s.ol), w: idx.map(i => s.w[i]).join(""), ch: pick(s.ch) };
+}
+const localYear = t => new Date(t * 1000).getFullYear();
+const whenText = t => { const d = new Date(t * 1000); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`; };
+const spanText = sec => { const d = Math.round(sec / 86400); return d >= 60 ? Math.round(d / 30.4) + " months" : d >= 14 ? Math.round(d / 7) + " weeks" : d + " days"; };
+
+async function profileRanks(ctx) {
+  const { id, sel } = ctx, el = $("#prank");
   if (!el) return;
-  const head = `<div class="ttl">Rank over time <span class="faint">on ${esc(charName(sel))}</span></div><div class="sub">${best === "best" ? "Their highest-ranked character" : best === "most" ? "Their most played character" : "Their rank, oldest to newest"}</div>`;
-  let h = !prof.year && first && first.character === sel ? first : null;
-  if (!h) {
-    el.innerHTML = head + loadingHtml;
-    try { h = await api(`/api/v2/players/${encodeURIComponent(id)}/history?points=120&character=${sel}${prof.year ? "&year=" + prof.year : ""}`); }
-    catch (e) { put(el, head + failHtml(e)); return; }
-    if (!el.isConnected) return;
+  const head = `<div class="ttl">Rank over time${sel >= 0 ? ` <span class="faint">on ${esc(charName(sel))}</span>` : ""}</div>`;
+  el.innerHTML = head + loadingHtml;
+  let raw;
+  try { raw = await api(`/api/v2/players/${encodeURIComponent(id)}/rank_series${sel >= 0 ? "?character=" + sel : ""}`); }
+  catch (e) { put(el, head + failHtml(e)); return; }
+  if (!el.isConnected) return;
+  const all = rankSeries(raw);
+  const years = new Map();
+  for (let i = 0; i < all.n; ++i) {
+    const y = localYear(all.t[i]), o = years.get(y) || { year: y, games: 0, best: 0 };
+    o.games++; o.best = Math.max(o.best, all.lv[i]); years.set(y, o);
   }
-  const years = (h.years || []).slice().sort((a, b) => b.year - a.year);
-  el.innerHTML = head + `
-    <select id="pyear" style="position:absolute;top:16px;right:20px;width:11em"${tipAttr("One year at a time, with the highest rank of each year")}>
-      <option value="">Every year</option>${years.map(y => `<option value="${y.year}"${String(prof.year) === String(y.year) ? " selected" : ""} style="color:${y.best_rank ? rankColour(y.best_rank) : "var(--faint)"}">${y.year}  -  ${y.best_rank ? rankName(y.best_rank) : "no rank"}</option>`).join("")}
-    </select>
+  const ys = [...years.values()].sort((a, b) => b.year - a.year);
+  if (prof.year && !years.has(+prof.year)) prof.year = "";
+  const s = prof.year ? rankSlice(all, i => localYear(all.t[i]) === +prof.year) : all;
+  // the characters with a line, most matches first (All characters)
+  const per = new Map();
+  if (s.ch) for (let i = 0; i < s.n; ++i) per.set(s.ch[i], (per.get(s.ch[i]) || 0) + 1);
+  const lines = s.ch ? [...per.entries()].sort((a, b) => b[1] - a[1]).map(([c], k) => ({ c, colour: CHAR_LINE[k] || "rgb(140,150,165)" })) : [{ c: sel, colour: null }];
+  const sub = !all.n ? "" : `${Num(s.n)} ranked match${s.n === 1 ? "" : "es"}${prof.year ? " in " + prof.year : ""}, oldest to newest${s.ch && lines.length > 1 ? ", a line per character" : ""}`;
+  el.innerHTML = head + `<div class="sub">${sub || "Their rank in every ranked match"}</div>
+    ${ys.length ? `<select id="pyear" style="position:absolute;top:16px;right:20px;width:11em"${tipAttr("One year at a time, with the highest rank of each year")}>
+      <option value="">Every year</option>${ys.map(y => `<option value="${y.year}"${String(prof.year) === String(y.year) ? " selected" : ""} style="color:${rankColour(y.best)}">${y.year}  -  ${rankName(y.best)}</option>`).join("")}
+    </select>` : ""}
     <div class="chart" id="rchart"></div>
-    <div class="rlegend"><span${tipAttr("The rank of their last ranked game in each stretch of games: where they stood")}><i class="solid"></i>Rank</span><span${tipAttr("The highest rank they reached within each stretch: how high they got")}><i class="ghost"></i>Highest in the stretch</span></div>`;
-  $("#pyear").addEventListener("change", e => { prof.year = e.target.value; profileRanks(id, sel, best, first); });
-  rankChart($("#rchart"), h);
+    <div class="rlegend">${lines.length > 1 ? lines.slice(0, 5).map((l, k) => `<span${tipAttr(`Their rank on ${charName(l.c)}, match by match`)}><i style="border-color:${k ? l.colour : "var(--accent)"}"></i>${icon(l.c, "ic16")} ${esc(charName(l.c))}</span>`).join("")
+      : `<span${tipAttr("Their rank in each ranked match, coloured by rank")}><i class="grad"></i>Rank</span>`}<span${tipAttr("Each time they reached a rank higher than ever before on that character")}><b class="dot"></b>New high</span><span${tipAttr("Two weeks or more without ranked matches: the chart skips it (hover it for how long)")}><b class="gap"></b>Time off</span></div>`;
+  const yearSel = $("#pyear");
+  if (yearSel) yearSel.addEventListener("change", e => { prof.year = e.target.value; profileRanks(ctx); });
+  const box = $("#rchart");
+  const draw = () => rankChart(box, s, lines, ctx);
+  draw();
+  let w = box.clientWidth, timer = 0;
+  const onResize = () => {
+    if (!box.isConnected) { removeEventListener("resize", onResize); return; }
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (box.clientWidth !== w) { w = box.clientWidth; draw(); } }, 120);
+  };
+  addEventListener("resize", onResize);
 }
 
-function rankChart(box, h) {
-  const pts = (h.points || []).filter(p => p.rank > 0 || p.best_rank > 0);
-  if (!pts.length) { box.innerHTML = '<div class="centre faint" style="min-height:10em">Never above LV1 on this character</div>'; return; }
-  const W = box.clientWidth || 600, H = box.clientHeight || 260, em = 15;
-  const x0 = 4.5 * em, x1 = W - 8, y0 = 6, y1 = H - 1.6 * em;
-  const ranks = pts.flatMap(p => [p.rank, p.best_rank]).filter(r => r > 0);
-  const lo = Math.max(1, Math.min(...ranks) - 2), hi = Math.min(40, Math.max(...ranks) + 1);
+function rankChart(box, s, lines, ctx) {
+  if (!s.n) { box.innerHTML = `<div class="centre faint" style="min-height:10em">No ranked matches${prof.year ? " in " + prof.year : ctx.sel >= 0 ? " on this character" : ""}</div>`; return; }
+  const W = Math.max(200, box.clientWidth || 600), H = Math.max(160, box.clientHeight || 260), em = 15;
+  const narrow = W < 420;
+  const x0 = (narrow ? 3.4 : 4.5) * em, x1 = W - 10, y0 = 18, y1 = H - 1.7 * em;
+  let lo = 40, hi = 1;
+  for (const v of s.lv) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  lo = Math.max(1, lo - 1); hi = Math.min(40, hi + 1);
+  if (hi - lo < 4) { lo = Math.max(1, hi - 4); hi = Math.min(40, lo + 4); }
   const Y = r => y1 - (r - lo) / Math.max(1, hi - lo) * (y1 - y0);
-  const X = i => pts.length === 1 ? (x0 + x1) / 2 : x0 + i / (pts.length - 1) * (x1 - x0);
-  let svg = "", lastY = -1e9;
+  // x: the match number, with a fixed narrow break for each stretch of time off
+  const gaps = [];
+  for (let i = 1; i < s.n; ++i) if (s.t[i] - s.t[i - 1] > RANK_GAP) gaps.push(i);
+  const gapPx = gaps.length ? Math.min(16, 0.22 * (x1 - x0) / gaps.length) : 0;
+  const unit = s.n > 1 ? (x1 - x0 - gaps.length * gapPx) / (s.n - 1) : 0;
+  const X = new Float64Array(s.n);
+  for (let i = 0, g = 0; i < s.n; ++i) { while (g < gaps.length && gaps[g] <= i) ++g; X[i] = s.n > 1 ? x0 + i * unit + g * gapPx : (x0 + x1) / 2; }
+  let svg = `<defs><linearGradient id="rgrad" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${Y(1)}" y2="${Y(40)}">`;
+  for (const [a, b] of [[1, 19], [20, 29], [30, 35], [36, 40]]) {
+    const f = r => Math.max(0, Math.min(1, (r - 1) / 39)).toFixed(4);
+    svg += `<stop offset="${f(a - 0.5)}" stop-color="${rankColour(a)}"/><stop offset="${f(b + 0.5)}" stop-color="${rankColour(a)}"/>`;
+  }
+  svg += `</linearGradient><linearGradient id="rfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="rgb(69,143,245)" stop-opacity=".22"/><stop offset="1" stop-color="rgb(69,143,245)" stop-opacity="0"/></linearGradient></defs>`;
+  // rank guides: every named rank and every 5 levels, a label where there is room
+  let lastY = -1e9;
+  const step = hi - lo > 20 ? 5 : hi - lo > 10 ? 2 : 1;
   for (let r = hi; r >= lo; --r) {
-    if (!(r >= 36 || r % 5 === 0)) continue;
+    if (!(r >= 36 || r % step === 0)) continue;
     const y = Y(r);
-    svg += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="rgb(51,61,77)" stroke-opacity=".6"/>`;
-    if (y - lastY >= 0.9 * em) { svg += `<text x="0" y="${y + 4}" font-size="${0.8 * em}" fill="${rankColour(r)}">${esc(rankName(r))}</text>`; lastY = y; }
+    svg += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="rgb(51,61,77)" stroke-opacity=".55"/>`;
+    if (y - lastY >= 0.95 * em) { svg += `<text x="0" y="${y + 4}" font-size="${0.78 * em}" fill="${rankColour(r)}">${esc(rankName(r))}</text>`; lastY = y; }
   }
-  const path = key => { let d = "", pen = false; pts.forEach((p, i) => { if (p[key] > 0) { d += (pen ? "L" : "M") + X(i).toFixed(1) + " " + Y(p[key]).toFixed(1) + " "; pen = true; } }); return d; };
-  svg += `<path d="${path("best_rank")}" fill="none" stroke="rgb(69,143,245)" stroke-opacity=".28" stroke-width="1.5"/>`;
-  svg += `<path d="${path("rank")}" fill="none" stroke="rgb(69,143,245)" stroke-width="2.5" stroke-linejoin="round"/>`;
-  let pk = 0;
-  pts.forEach((p, i) => { if ((p.best_rank || 0) > (pts[pk].best_rank || 0)) pk = i; });
-  const pr = pts[pk].best_rank || pts[pk].rank;
-  if (pr > 0) {
-    const px = X(pk), py = Y(pr);
-    const lx = Math.max(x0 + 40, Math.min(x1 - 40, px));
-    svg += `<circle cx="${px}" cy="${py}" r="5" fill="${rankColour(pr)}"/><text x="${lx}" y="${Math.max(y0 + 12, py - 8)}" text-anchor="middle" font-size="${0.85 * em}" fill="${rankColour(pr)}">Peak: ${esc(rankName(pr))}</text>`;
+  // time off: a dashed band with how long it was (when it fits)
+  for (const i of gaps) {
+    const a = X[i - 1] + unit / 2, b = X[i] - unit / 2, m = (a + b) / 2;
+    svg += `<rect x="${a + 1}" y="${y0}" width="${Math.max(1, b - a - 2)}" height="${y1 - y0}" fill="rgb(115,128,148)" fill-opacity=".07"/>`;
+    svg += `<line x1="${m}" x2="${m}" y1="${y0}" y2="${y1}" stroke="rgb(115,128,148)" stroke-opacity=".45" stroke-dasharray="2 3"/>`;
   }
-  svg += `<text x="${x0}" y="${y1 + 1.2 * em}" font-size="${0.8 * em}" fill="rgb(115,128,148)">${esc(Day(h.first))}</text>`;
-  svg += `<text x="${x1}" y="${y1 + 1.2 * em}" font-size="${0.8 * em}" fill="rgb(115,128,148)" text-anchor="end">${esc(Day(pts[pts.length - 1].until))}</text>`;
-  svg += `<line id="hov" x1="0" x2="0" y1="${y0}" y2="${y1}" stroke="rgb(115,128,148)" stroke-opacity="0"/>`;
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${svg}</svg>`;
-  const s = box.querySelector("svg"), hov = box.querySelector("#hov");
-  s.addEventListener("mousemove", e => {
-    const r = s.getBoundingClientRect();
-    const mx = (e.clientX - r.left) * W / r.width;
-    const i = pts.length === 1 ? 0 : Math.round((mx - x0) / (x1 - x0) * (pts.length - 1));
-    if (i < 0 || i >= pts.length) { hov.setAttribute("stroke-opacity", 0); delete s.dataset.rtip; return; }
-    const p = pts[i], from = i > 0 ? pts[i - 1].until : h.first;
-    hov.setAttribute("x1", X(i)); hov.setAttribute("x2", X(i)); hov.setAttribute("stroke-opacity", .6);
-    const wr = p.games ? p.wins / p.games : 0;
-    s.dataset.rtip = JSON.stringify({ t: Day(from) === Day(p.until) ? Day(p.until) : `${Day(from)} - ${Day(p.until)}`,
-      r: [["Rank", rankName(p.rank), rankColour(p.rank)], ["Highest in the stretch", rankName(p.best_rank), rankColour(p.best_rank)],
-        ["Games", Num(p.games)], ["Win rate", Percent(wr), rateColour(wr)]] });
+  // date ticks: months, or every 2/3/6/12 months when they would crowd
+  const ticks = [];
+  { let prevKey = -1;
+    for (let i = 0; i < s.n; ++i) { const d = new Date(s.t[i] * 1000), k = d.getFullYear() * 12 + d.getMonth(); if (k !== prevKey) { ticks.push({ i, k, y: d.getFullYear(), m: d.getMonth() }); prevKey = k; } } }
+  // the most telling month first (January, July, the quarters, the rest), each where it has room
+  const tickW = (narrow ? 3.6 : 4.4) * em, placed = [];
+  const prio = tk => tk.m === 0 ? 0 : tk.m === 6 ? 1 : tk.m % 3 === 0 ? 2 : 3;
+  for (let p = 0; p < 4; ++p)
+    for (const tk of ticks) if (prio(tk) === p && placed.every(o => Math.abs(X[o.i] - X[tk.i]) >= tickW)) placed.push(tk);
+  placed.sort((a, b) => a.i - b.i);
+  placed.forEach((tk, k) => {
+    const lbl = tk.m === 0 || k === 0 ? `${MONTHS[tk.m]} ${tk.y}` : MONTHS[tk.m];
+    svg += `<line x1="${X[tk.i]}" x2="${X[tk.i]}" y1="${y1}" y2="${y1 + 4}" stroke="rgb(115,128,148)"/>`;
+    svg += `<text x="${X[tk.i]}" y="${y1 + 1.15 * em}" text-anchor="${X[tk.i] < x0 + 2 * em ? "start" : "middle"}" font-size="${0.75 * em}" fill="rgb(115,128,148)">${lbl}</text>`;
   });
-  s.addEventListener("mouseleave", () => { hov.setAttribute("stroke-opacity", 0); delete s.dataset.rtip; });
+  svg += `<line x1="${x0}" x2="${x1}" y1="${y1}" y2="${y1}" stroke="rgb(51,61,77)"/>`;
+  // the lines, per pixel column; broken at time off (a faint dash carries the rank across)
+  const single = lines.length === 1;
+  const chOf = i => s.ch ? s.ch[i] : ctx.sel;
+  let fill = "", ln = "", marks = "";
+  for (let li = lines.length - 1; li >= 0; --li) {
+    const L = lines[li];
+    let d = "", col = -1, cf = 0, cmin = 0, cmax = 0, clast = 0, prevT = null, best = 0, started = false, bridge = "";
+    let areaStart = null;
+    const flush = () => {
+      if (col < 0) return;
+      if (!started) { d += `M${col} ${Y(cf).toFixed(1)}`; started = true; if (areaStart == null) areaStart = col; }
+      else d += `H${col}V${Y(cf).toFixed(1)}`;
+      if (cmin !== cmax) d += `V${Y(cmin).toFixed(1)}V${Y(cmax).toFixed(1)}V${Y(clast).toFixed(1)}`;
+      else if (clast !== cf) d += `V${Y(clast).toFixed(1)}`;
+    };
+    let lastX = 0, lastLv = 0;
+    for (let i = 0; i < s.n; ++i) {
+      if (chOf(i) !== L.c) continue;
+      const v = s.lv[i], x = Math.round(X[i]);
+      if (prevT != null && s.t[i] - prevT > RANK_GAP && started) {
+        flush(); col = -1;
+        if (single) { fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`; }
+        bridge += `M${lastX} ${Y(lastLv).toFixed(1)}H${x}`;
+        ln += `<path d="${d}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
+        d = ""; started = false; areaStart = null;
+      }
+      if (x !== col) { flush(); col = x; cf = cmin = cmax = clast = v; }
+      else { cmin = Math.min(cmin, v); cmax = Math.max(cmax, v); clast = v; }
+      if (v > best) {
+        if (best) marks += `<circle cx="${X[i].toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.6" fill="${rankColour(v)}" stroke="var(--panel)" stroke-width="1"/>`;
+        best = v;
+      }
+      prevT = s.t[i]; lastX = x; lastLv = v;
+    }
+    flush();
+    if (single && started) fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`;
+    if (bridge) ln += `<path d="${bridge}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-opacity=".35" stroke-dasharray="2 3"/>`;
+    if (d) ln += `<path d="${d}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
+  }
+  if (fill) svg += `<path d="${fill}" fill="url(#rfill)"/>`;
+  svg += ln;
+  // a dot per match when they have room
+  if (unit >= 5) for (let i = 0; i < s.n; ++i) svg += `<circle cx="${X[i].toFixed(1)}" cy="${Y(s.lv[i]).toFixed(1)}" r="1.8" fill="${single ? rankColour(s.lv[i]) : (lines.find(l => l.c === chOf(i)) || {}).colour}"/>`;
+  svg += marks;
+  // the peak: the first match at their highest rank
+  let pk = 0;
+  for (let i = 1; i < s.n; ++i) if (s.lv[i] > s.lv[pk]) pk = i;
+  { const v = s.lv[pk], px = X[pk], py = Y(v), c = rankColour(v);
+    const label = `Peak: ${rankName(v)}`, lw = label.length * 0.5 * em;
+    const lx = Math.max(x0 + lw / 2, Math.min(x1 - lw / 2, px));
+    svg += `<circle cx="${px}" cy="${py}" r="4.5" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>`;
+    svg += `<text x="${lx}" y="${Math.max(12, py - 8)}" text-anchor="middle" font-size="${0.82 * em}" font-weight="600" fill="${c}">${esc(label)}</text>`; }
+  svg += `<line id="hov" x1="0" x2="0" y1="${y0}" y2="${y1}" stroke="rgb(168,181,201)" stroke-opacity="0"/><circle id="hovd" r="4" cx="-20" cy="-20" fill="none" stroke-width="2"/>`;
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="cursor:pointer">${svg}</svg>`;
+  const el = box.querySelector("svg"), hov = el.querySelector("#hov"), hovd = el.querySelector("#hovd");
+  const nearest = mx => {   // the match drawn nearest to mx
+    let a = 0, b = s.n - 1;
+    while (a < b) { const m = (a + b) >> 1; if (X[m] < mx) a = m + 1; else b = m; }
+    return a > 0 && mx - X[a - 1] < X[a] - mx ? a - 1 : a;
+  };
+  let cur = -1;
+  const off = () => { cur = -1; hov.setAttribute("stroke-opacity", 0); hovd.setAttribute("cx", -20); delete el.dataset.rtip; };
+  el.addEventListener("mousemove", e => {
+    const r = el.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
+    if (mx < x0 - 6 || mx > x1 + 6) { off(); return; }
+    const i = nearest(mx);
+    // over a stretch of time off: say how long it was
+    const gi = gaps.find(g => mx > X[g - 1] + unit / 2 && mx < X[g] - unit / 2);
+    if (gi) {
+      cur = -1; hovd.setAttribute("cx", -20); hov.setAttribute("stroke-opacity", 0);
+      el.dataset.rtip = JSON.stringify({ t: `No ranked matches for ${spanText(s.t[gi] - s.t[gi - 1])}`, s: `${whenText(s.t[gi - 1])}  -  ${whenText(s.t[gi])}` });
+      return;
+    }
+    if (i === cur) return;
+    cur = i;
+    const v = s.lv[i], won = s.w[i] === "1", c = chOf(i);
+    hov.setAttribute("x1", X[i]); hov.setAttribute("x2", X[i]); hov.setAttribute("stroke-opacity", .5);
+    hovd.setAttribute("cx", X[i]); hovd.setAttribute("cy", Y(v)); hovd.setAttribute("stroke", rankColour(v));
+    const rows = [["Rank", rankName(v), rankColour(v)], ["Result", won ? "Win" : "Loss", won ? "var(--good)" : "var(--bad)"],
+      ["Opponent", charName(s.oc[i]) + (s.ol[i] > 0 ? "  ·  " + rankName(s.ol[i]) : ""), s.ol[i] > 0 ? rankColour(s.ol[i]) : ""],
+      ["Match", `${Num(i + 1)} of ${Num(s.n)}`]];
+    if (i === pk) rows.unshift(["Peak", "First time at " + rankName(v), rankColour(v)]);
+    el.dataset.rtip = JSON.stringify({ t: whenText(s.t[i]), i: c >= 0 ? c : null, s: `${charName(c)} vs ${charName(s.oc[i])}`, r: rows,
+      h: ["Click: this match in Replays (that day, that matchup)"] });
+  });
+  el.addEventListener("mouseleave", off);
+  el.addEventListener("click", () => {
+    if (cur < 0) return;
+    const day = new Date(s.t[cur] * 1000).toISOString().slice(0, 10);   // the server's dates are UTC
+    profileReplays({ ...ctx, sel: chOf(cur) }, { opponent_character: s.oc[cur], from: day, to: day, winner: s.w[cur] === "1" ? "win" : "loss" });
+  });
 }
 
 // =============================================================================================

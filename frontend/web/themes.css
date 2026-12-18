@@ -86,6 +86,7 @@ html[data-theme]:not([data-theme="off"]) .rbar > b { background: var(--faint); o
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(69,143,245)"] { stroke: var(--accent); }
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(51,61,77)"] { stroke: var(--line); }
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(115,128,148)"] { stroke: var(--faint); }
+html[data-theme]:not([data-theme="off"]) .chart [stop-color="rgb(69,143,245)"] { stop-color: var(--accent); }
 html[data-theme]:not([data-theme="off"]) .chart [fill="rgb(115,128,148)"] { fill: var(--faint); }
 
 /* ---- the decorations (themes.js draws them; nothing here takes a click) ---- */
