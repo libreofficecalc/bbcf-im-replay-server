@@ -37,6 +37,15 @@ same after the new columns are added (tested: identical JSON to the current code
    - `002_fill_summaries.sql`, `003_level_summaries.sql`, `004_stats.sql`, `005_uploads.sql`: the summary tables filled from the stored replays (a few minutes in all).
    - About a third of replays carry no level (both sides 0 in the file: player matches); those stay NULL.
 
+   - `009_replay_header.sql` (2026-12-17): stage, music, both colours, Stylish flags, rounds to
+     win, round timer, online/offline, rounds played, each round's winner and length, read from
+     the replay header (`backend/replay_header.py`; layout in the mod repo,
+     `docs/Decompilation/ReplayHeader.md`). Instant. `tools/backfill_header.py` fills the stored
+     rows from their files (local copy: 1,461,586 rows in 30 min, every file found).
+     `/api/v2/replays` returns them (`stage`, `bgm`, `p1_color`, `p2_color`, `p1_stylish`,
+     `p2_stylish`, `rounds_to_win`, `round_time`, `netplay`, `match_frames`, `rounds`: a list of
+     `{"winner": 1|2|0 (draw), "frames": n}`) and filters by `stage`, `rounds_to_win`, `netplay`.
+
 3. **Uploads** record the levels and update the summary tables (a failure there never fails the
    upload).
 

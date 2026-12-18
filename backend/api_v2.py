@@ -34,13 +34,16 @@ import gzip, io, os, re, tarfile
 import mariadb
 
 from credentials.config import Config
+from replay_header import round_list
 
 api_v2 = Blueprint("api_v2", __name__)
 
 MAX_LIMIT = 500
 COUNT_CAP = 10000   # "10,000+": a count never reads more than this
 COLUMNS = ("filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, "
-           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz")
+           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz, "
+           "stage, bgm, rounds_to_win, round_time, netplay, p1_color, p2_color, p1_flags, p2_flags, "
+           "rounds_played, round_winners, round_frames, match_frames")
 
 
 # No API query may run longer than this: a search too broad for the indexes is refused (503)
@@ -116,6 +119,13 @@ def row_out(r):
     for k in ("p1_steamid64", "p2_steamid64", "recorder_steamid64"):
         if d.get(k) is not None:
             d[k] = str(d[k])   # 64-bit ids lose digits as JSON numbers in JavaScript
+    # header fields (migrations/009): rounds as a list, Stylish as a flag; NULL stays null
+    if "round_frames" in d:
+        d["rounds"] = round_list(d.pop("rounds_played", None), d.pop("round_winners", None), d.pop("round_frames", None))
+    for side in ("p1", "p2"):
+        if f"{side}_flags" in d:
+            f = d.pop(f"{side}_flags")
+            d[f"{side}_stylish"] = None if f is None else bool(f & 0x02)
     return d
 
 
@@ -149,6 +159,9 @@ def replays():
       from, to                    match date (local time of the recorder)
       uploaded_from, uploaded_to  upload date
       recorder=<steamid64>        who uploaded it
+      stage=<id>                  stage id (from the replay header; replays not read yet never match)
+      rounds_to_win=<1-5>         the match's rounds to win (2 = the usual first to 2)
+      netplay=0|1                 1 online, 0 local versus on one PC
     Order: sort=newest|oldest (match date) or uploaded (newest upload first). Pages: limit (max
     500), then cursor=<next_cursor of the previous page>. count=1 adds the number of matches
     (up to 10000, then count_capped)."""
@@ -167,6 +180,9 @@ def replays():
     date_from, date_to = arg_date("from"), arg_date("to")
     up_from, up_to = arg_date("uploaded_from"), arg_date("uploaded_to")
     recorder = arg_int("recorder", 0)
+    stage = arg_int("stage", 0, 255)
+    rounds_to_win = arg_int("rounds_to_win", 1, 5)
+    netplay = arg_int("netplay", 0, 1)
     sort = arg_choice("sort", ("newest", "oldest", "uploaded"), "newest")
     limit = arg_int("limit", 1, MAX_LIMIT) or 100
     cursor = request.args.get("cursor")
@@ -249,6 +265,9 @@ def replays():
             common.append(f"{col} <= ?"); cv.append(hi)
     if recorder is not None:
         common.append("recorder_steamid64 = ?"); cv.append(recorder)
+    for col, val in (("stage", stage), ("rounds_to_win", rounds_to_win), ("netplay", netplay)):
+        if val is not None:
+            common.append(f"{col} = ?"); cv.append(val)
     page, pv = [], []
     if cursor:
         when, fname = decode_cursor(cursor)

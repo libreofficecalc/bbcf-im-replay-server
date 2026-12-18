@@ -10,6 +10,8 @@ import sqlalchemy
 import mariadb
 from models import ReplayOrm
 from api_v2 import api_v2, record_summaries
+from replay_header import parse_header, match_time
+from models import HEADER_COLUMNS
 from web import web
 from sqlalchemy.exc import SQLAlchemyError
 from flask_limiter import Limiter
@@ -136,6 +138,13 @@ def parse_replay_metadata(data,fname):
                 raw = int.from_bytes(data[at: at + 0x4], byteorder='little')
                 replay_metadata[side] = raw + 1 if 0 < raw < 40 else None
         replay_metadata['filename'] = fname
+        # stage, colours, match rules and rounds from the header (migrations/009): never fails
+        # an upload, a value it cannot trust stays NULL
+        try:
+                replay_metadata.update(parse_header(data))
+                replay_metadata['exact_utc'], replay_metadata['exact_tz'] = match_time(data)
+        except Exception as e:
+                print('header not parsed:', e)
                 
         print(replay_metadata)
         return replay_metadata
@@ -189,11 +198,16 @@ def db_insert(replay_metadata):
 #                        new_row = ReplayOrm(date_='2022-01-01', player_one = 't', filename = 'f2342werwer')
                         uploaded = datetime.now(timezone.utc).replace(tzinfo=None)
                         clock = replay_metadata['date1']
-                        try:
-                                utc, tz = utc_match_time(clock, uploaded, replay_metadata['recorder_steamid64'])
-                        except Exception as e:   # never lose an upload over the time zone
-                                print("utc_match_time:", e)
-                                utc, tz = clock, None
+                        # the file says the match's UTC time and the recorder's offset itself
+                        # (replay_header.match_time, true of every replay checked); the estimate
+                        # from the upload time is only for a file whose two stamps disagree
+                        utc, tz = replay_metadata.get('exact_utc'), replay_metadata.get('exact_tz')
+                        if utc is None or tz is None:
+                                try:
+                                        utc, tz = utc_match_time(clock, uploaded, replay_metadata['recorder_steamid64'])
+                                except Exception as e:   # never lose an upload over the time zone
+                                        print("utc_match_time:", e)
+                                        utc, tz = clock, None
                         replay_metadata['date1'] = utc   # the summaries (months, last played) count UTC too
                         replay_metadata['recorder_tz'] = tz   # None: date1 is the recorder's clock (no hour of the day for profiles)
                         new_row = ReplayOrm(
@@ -212,7 +226,8 @@ def db_insert(replay_metadata):
                                 recorder_steamid64 = replay_metadata['recorder_steamid64'],
                                 p1_level = replay_metadata['p1_level'],
                                 p2_level = replay_metadata['p2_level'],
-                                upload_datetime_ = uploaded
+                                upload_datetime_ = uploaded,
+                                **{k: replay_metadata.get(k) for k in HEADER_COLUMNS}
                                 )
                         db.session.add(new_row)
                         db.session.commit()
