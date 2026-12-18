@@ -142,6 +142,7 @@ input::placeholder { color: var(--faint); }
 .cols .cur { color: var(--accent-hover); }
 .cols .cur::after { content: ""; display: inline-block; margin-left: .45em; border-left: .4em solid transparent; border-right: .4em solid transparent; border-top: .5em solid currentColor; vertical-align: middle; }
 .cols .ar, .lrow .ar { text-align: right; justify-content: flex-end; }
+.cols .ac { text-align: center; }
 .cols .cur.asc::after { border-top: 0; border-bottom: .5em solid currentColor; }
 
 /* list rows */
@@ -471,4 +472,119 @@ input::placeholder { color: var(--faint); }
   .rep .match { grid-template-columns: minmax(0, 1fr) 42px minmax(0, 1fr); column-gap: 4px; }
   .rep .stg { width: 42px; height: 24px; border-radius: 6px; }
   .rep .stg .vs { padding: 2px 5px; font-size: .75em; }
+}
+
+/* ---- tables in cards (cardTable in app.js): a search box at the card's top right, column titles
+   that stick to the top of the scrolling rows. Inside the scroll box, the titles and the rows
+   share one width (the scrollbar takes it from both) and one padding, so each title sits over its
+   column; right-aligned titles over right-aligned numbers. ---- */
+.cardsearch { position: absolute; top: 14px; right: 20px; }
+.cardsearch input, .subhead input { width: 14em; height: 32px; padding: 5px 10px; }
+.subhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 2px; }
+.scroll.tbl { margin-top: 4px; }
+.cols.sticky { position: sticky; top: 0; z-index: 3; background: var(--panel); margin: 0 0 2px -4px; padding: 4px 4px 6px; }
+.ic22 { width: 2.2em; height: 2.2em; }
+.ic26 { width: 2.6em; height: 2.6em; }
+@media (max-width: 600px) {
+  .cardsearch { position: static; margin: 6px 0 2px; }
+  .cardsearch input, .subhead input { width: 100%; }
+  .subhead { flex-wrap: wrap; }
+}
+
+/* ---- the Replays filter bar (pageReplays): one row of who against whom, More filters, the order
+   and Search; the other filters that are on as chips under it. The row is a grid, so it never
+   wraps by itself: under 1000 px the sides take a row each, the buttons one more. ---- */
+.fbar { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.fb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.fb-side { display: flex; gap: 6px; min-width: 0; }
+.fb-who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 10px; border-radius: 8px;
+  background: var(--field); border: 1px solid var(--line); color: var(--faint); cursor: text; }
+.fb-who:hover { background: var(--field-hover); }
+.fb-who:focus-within { border-color: var(--accent); }
+.fb-who > svg { flex: none; }
+.fb-who input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; padding: 0; color: var(--text); }
+.fb-who input:hover, .fb-who input:focus { background: none; }
+.fb-who.acct { cursor: default; color: var(--accent-hover); padding-left: 6px; }
+.fb-who.acct .avatar { border-radius: 6px; }
+.fb-who.acct .ell { flex: 1; }
+.fb-x { flex: none; width: 26px; height: 26px; border-radius: 6px; border: 0; background: none; color: var(--soft); font-size: 1.2em; line-height: 1; cursor: pointer; }
+.fb-x:hover { background: var(--field-hover); color: var(--text); }
+.fb-char { flex: none; height: 38px; padding: 0 10px 0 3px; border-radius: 8px; border: 1px dashed var(--line); background: var(--field); color: var(--faint);
+  display: flex; align-items: center; gap: 4px; cursor: pointer; max-width: 10em; }
+.fb-ci { flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
+.fb-cn { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fb-char.on .fb-cn { color: var(--text); }
+.fb-char:hover { background: var(--field-hover); color: var(--text); }
+.fb-char.on { border-style: solid; border-color: rgba(var(--accent-rgb), .7); background: rgba(var(--accent-rgb), .14); }
+.fb-char.open { border-color: var(--accent); }
+.fb-char .spr { width: 30px; height: 30px; }
+.fb-vs { color: var(--faint); font-size: .9em; padding: 0 2px; }
+.fb-acts { display: flex; gap: 8px; align-items: center; }
+.fb-more { height: 38px; position: relative; }
+.fb-more.on, .fb-more.open { color: var(--accent-hover); border-color: rgba(var(--accent-rgb), .7); }
+.fb-n { min-width: 1.5em; height: 1.5em; padding: 0 5px; border-radius: 99px; background: var(--accent); color: #fff; font-size: .78em; display: inline-grid; place-items: center; font-weight: 600; }
+.fb-sort { display: flex; align-items: center; height: 38px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); padding-left: 10px; color: var(--faint); font-size: .9em; white-space: nowrap; }
+.fb-sort:hover { background: var(--field-hover); }
+.fb-sort select { height: 36px; border: 0; background: none; padding: 0 8px 0 6px; color: var(--text); font-size: 1.05em; cursor: pointer; }
+.fb-sort select:hover { background: none; }
+.fb-sort select option { background: var(--panel); }
+.fb-go { height: 38px; min-width: 7.5em; }
+.fb-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.fb-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 11px; border-radius: 99px; cursor: pointer; font-size: .9em;
+  border: 1px solid var(--chip, rgba(var(--accent-rgb), .55)); background: rgba(var(--accent-rgb), .12); color: var(--chip, var(--text)); }
+.fb-chip span { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; color: var(--soft); }
+.fb-chip:hover span { background: rgba(255, 255, 255, .12); color: var(--text); }
+.fb-clear { margin-left: 4px; font-size: .9em; color: var(--soft); }
+.fb-clear:hover { color: var(--text); }
+/* the player suggestions */
+.pop.sugg { padding: 4px; max-width: 92vw; }
+.pop.sugg button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; }
+.pop.sugg button:hover, .pop.sugg button.on { background: rgba(var(--accent-rgb), .22); }
+.pop.sugg .sn { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.pop.sugg .sn .faint { font-size: .82em; }
+.pop.sugg .sc { display: flex; gap: 2px; flex: none; }
+/* More filters */
+.morepop { width: min(620px, calc(100vw - 16px)); padding: 16px 18px 12px; }
+.mf-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; }
+.mf-grid .field { min-width: 0; }
+.mf-grid .field.wide { grid-column: 1 / -1; }
+.mf-grid select, .mf-grid input, .mf-grid .rankbox { width: 100% !important; }
+.mf-dates { display: flex; align-items: center; gap: 6px; }
+.mf-dates input { flex: 1; min-width: 0; padding: 7px 8px; }
+.mf-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.mf-foot .mf-note { font-size: .8em; flex: 1; }
+.mf-foot #mfgo { min-width: 8em; }
+@media (max-width: 1000px) {
+  .fb-row { grid-template-columns: minmax(0, 1fr); }
+  .fb-vs { display: none; }
+  .fb-acts { flex-wrap: nowrap; }
+  .fb-acts .fb-sort { flex: 1; min-width: 0; }
+  .fb-acts .fb-sort select { flex: 1; min-width: 0; }
+}
+@media (max-width: 600px) {
+  .fb-ml { display: none; }
+  .fb-more { padding: 0 12px; }
+  .fb-go { min-width: 0; }
+  .fb-sort > span { display: none; }
+  .mf-grid { grid-template-columns: minmax(0, 1fr); }
+  .mf-foot .mf-note { display: none; }
+}
+@media (max-width: 600px) {
+  /* the header's buttons on a phone: the download button and the icons wrap instead of running off */
+  .icons { flex-wrap: wrap; }
+  .head .right { max-width: 100%; }
+}
+@media (max-width: 1000px) {
+  /* one card per row: each its own height (the row heights of the wide page split one height
+     between two cards on top of each other, leaving a few rows each) */
+  .view > .grid2 { height: auto !important; }
+  .view > .grid2 > .card { height: 27em; }
+  .view > .grid2 > #ranksCard, .view > .grid2 > #actCard { height: 17em; }
+}
+@media (max-width: 1000px) { .view > .grid2 > #playCard { height: 34em; } }
+@media (max-width: 600px) {
+  /* Stylish by character on a phone: no bar, the share under its title */
+  #styList .cols, #styList .lrow { grid-template-columns: minmax(0, 1fr) 3.6em 4.2em !important; }
+  #styList .cols > :nth-child(3), #styList .lrow > :nth-child(2) { display: none; }
+  #styList .cols > :nth-child(2) { text-align: right; }
 }

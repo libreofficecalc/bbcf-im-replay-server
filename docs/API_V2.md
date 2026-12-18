@@ -227,6 +227,26 @@ the header for them.
   Reads only `im_version_days` (a few rows per day). Deploy order: the migration before the code
   (the new code writes the column on every upload).
 
+## Searchable rivalries, more replay filters (2026-12-18, migration 014)
+
+- `GET /api/v2/stats/rivalries` also takes `q` (a name part, 2+ characters: the pairs with a player
+  who used it, that player put on the left), `sort=games|player|record|opponent|last` (record = the
+  left player's share of the wins), `order=asc|desc` and `offset` (max 5000). Each pair adds
+  `rank` (its place by games, the "#" column whatever the order); the answer adds `matched` (the
+  pairs this `q` lists). 10-80 ms locally (a name search reads that player's pairs only).
+- `/api/v2/replays` also filters `stylish=0|1` (the searched side's controls; with no player,
+  name or character: 1 = either side played Stylish, 0 = neither), `round_time=<seconds>` (0 = no
+  timer) and `recorder_name=<name part>` (who uploaded it, any name the account used).
+- Fixed: a player's count (`count=1`) was read from the summaries even with `stage`,
+  `rounds_to_win` or `netplay` set, so the page showed the player's total instead of the
+  filtered number.
+- `/api/v2/capabilities` adds `"rivalry_search": 1, "replay_filters": 2`; the mod shows the
+  search, the sorting and the new filters only when the server says it has them.
+- `migrations/014_rule_indexes.sql` (undo: `undo_014.sql`): indexes on (rounds_to_win, round_time,
+  upload_datetime_) and (netplay, stage, upload_datetime_). Without them a rare rules value (a
+  60 s timer) or local versus on one stage reads the whole table and can hit the 5 s statement
+  limit on a cold cache. Not applied to the local copy yet.
+
 ## Rollout
 
 `deploy/README.md`: `deploy/make_package.sh` builds one archive; on the server `sudo bash

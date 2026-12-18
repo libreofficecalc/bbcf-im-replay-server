@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, request, jsonify, abort
 import mariadb
 
-from api_v2 import connect, arg_int, RIVALRY_MIN_GAMES
+from api_v2 import connect, arg_int, escape_like, RIVALRY_MIN_GAMES
 from steam_profiles import queue as steam_queue, FRESH, RETRY_MISSING
 
 stats = Blueprint("stats", __name__)
@@ -432,24 +432,80 @@ def capabilities():
         # and stylish; the profile's "tastes"
         "rivalries": 1,
         "tastes": 1,
+        # /stats/rivalries takes q, sort, order and offset; /replays filters stylish, round_time
+        # and recorder_name (who uploaded it, by name)
+        "rivalry_search": 1,
+        "replay_filters": 2,
     })
 
 
 @stats.route("/api/v2/stats/rivalries")
 def rivalries():
     """The pairs of players who met most (migration 012: pairs with at least RIVALRY_MIN_GAMES
-    games). limit (default 10, max 100). Each: both accounts (a, b, their names and the character
-    each used most against the other), games, a_wins, b_wins (the rest are draws), last_played
-    (UTC). The replays of a pair: /api/v2/replays?player=<a>&opponent=<b>."""
+    games). Each: both accounts (a, b, their names and the character each used most against the
+    other), games, a_wins, b_wins (the rest are draws), last_played (UTC). The replays of a pair:
+    /api/v2/replays?player=<a>&opponent=<b>.
+      q=<name part> (2+ characters)   pairs with a player who used a name containing it; that
+                                      player is put on the left (a)
+      sort=games|player|record|opponent|last   (default games); record = a's share of the wins
+      order=asc|desc                  (default desc; player / opponent names: asc first)
+      limit (default 10, max 100), offset (max 5000)
+    Also: pairs (every pair in the table), matched (the pairs this q / sort lists)."""
     limit = min(arg_int("limit", 1) or 10, 100)
+    offset = min(arg_int("offset", 0) or 0, 5000)
+    q = (request.args.get("q") or "").strip()
+    sort = request.args.get("sort") or "games"
+    if sort not in ("games", "player", "record", "opponent", "last"):
+        abort(400, "sort: games, player, record, opponent or last")
+    desc = (request.args.get("order") or ("asc" if sort in ("player", "opponent") else "desc")) != "asc"
     cur = connect().cursor()
-    cur.execute("SELECT r.a, r.b, r.games, r.a_wins, r.b_wins, r.last_played, pa.name, pb.name FROM "
-                "(SELECT * FROM player_rivalries ORDER BY games DESC, last_played DESC LIMIT ?) r "
-                "LEFT JOIN players pa ON pa.steamid64 = r.a LEFT JOIN players pb ON pb.steamid64 = r.b "
-                "ORDER BY r.games DESC, r.last_played DESC", (limit,))
-    out = [{"a": str(a), "b": str(b), "games": g, "a_wins": aw, "b_wins": bw,
+    cur.execute("SELECT COUNT(*) FROM player_rivalries")
+    total = cur.fetchone()[0]
+    cols = "r.a, r.b, r.games, r.a_wins, r.b_wins, r.last_played, pa.name, pb.name"
+    joins = "LEFT JOIN players pa ON pa.steamid64 = r.a LEFT JOIN players pb ON pb.steamid64 = r.b"
+    if q:
+        if len(q) < 2:
+            abort(400, "q needs at least 2 characters")
+        # the accounts that used the name, then their pairs (a few per player), sorted here
+        cur.execute("SELECT DISTINCT steamid64 FROM player_names WHERE name LIKE ? LIMIT 500", (f"%{escape_like(q)}%",))
+        ids = [r[0] for r in cur.fetchall()]
+        found = []
+        if ids:
+            marks = ",".join("?" * len(ids))
+            cur.execute(f"SELECT {cols} FROM player_rivalries r {joins} WHERE r.a IN ({marks}) OR r.b IN ({marks}) "
+                        "ORDER BY r.games DESC LIMIT 2000", ids + ids)
+            found = cur.fetchall()
+        mine = set(ids)
+        rows = []
+        for a, b, g, aw, bw, lp, an, bn in found:
+            if a not in mine and b in mine:   # the searched player on the left
+                a, b, aw, bw, an, bn = b, a, bw, aw, bn, an
+            rows.append((a, b, g, aw, bw, lp, an, bn))
+        key = {"games": lambda r: (r[2], r[5] or datetime.min),
+               "player": lambda r: ((r[6] or "").lower(), -r[2]),
+               "opponent": lambda r: ((r[7] or "").lower(), -r[2]),
+               "record": lambda r: (r[3] / r[2] if r[2] else 0, r[2]),
+               "last": lambda r: (r[5] or datetime.min, r[2])}[sort]
+        rows.sort(key=key, reverse=desc)
+        matched = len(rows)
+        rows = rows[offset:offset + limit]
+    else:
+        d = "DESC" if desc else "ASC"
+        order = {"games": f"r.games {d}, r.last_played {d}",
+                 "player": f"pa.name {d}, r.games DESC",
+                 "opponent": f"pb.name {d}, r.games DESC",
+                 "record": f"r.a_wins / r.games {d}, r.games DESC",
+                 "last": f"r.last_played {d}, r.games DESC"}[sort]
+        cur.execute(f"SELECT {cols} FROM player_rivalries r {joins} ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset))
+        rows = cur.fetchall()
+        matched = total
+    out = [{"a": str(a), "b": str(b), "games": g, "a_wins": aw, "b_wins": bw, "rank": None,
             "last_played": lp.isoformat(sep=" ") if lp else None, "a_name": an or "?", "b_name": bn or "?"}
-           for a, b, g, aw, bw, lp, an, bn in cur.fetchall()]
+           for a, b, g, aw, bw, lp, an, bn in rows]
+    # each pair's place among the biggest (by games), the "#" column whatever the order
+    for r in out:
+        cur.execute("SELECT COUNT(*) FROM player_rivalries WHERE games > ?", (r["games"],))
+        r["rank"] = cur.fetchone()[0] + 1
     # the character each side used most in the pair's games (player_opponents)
     for r in out:
         for me, other in (("a", "b"), ("b", "a")):
@@ -457,10 +513,8 @@ def rivalries():
                         "ORDER BY games DESC LIMIT 1", (int(r[me]), int(r[other])))
             row = cur.fetchone()
             r[me + "_character"] = row[0] if row else None
-    cur.execute("SELECT COUNT(*) FROM player_rivalries")
-    total = cur.fetchone()[0]
     steam = known_steam(cur, [int(x) for r in out for x in (r["a"], r["b"])])
-    return jsonify({"rivalries": out, "pairs": total, "min_games": RIVALRY_MIN_GAMES, "steam": steam})
+    return jsonify({"rivalries": out, "pairs": total, "matched": matched, "min_games": RIVALRY_MIN_GAMES, "steam": steam})
 
 
 # How many players reached each highest rank, overall and per character: one pass over

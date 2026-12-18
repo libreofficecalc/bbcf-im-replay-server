@@ -166,9 +166,13 @@ def replays():
       from, to                    match date (local time of the recorder)
       uploaded_from, uploaded_to  upload date
       recorder=<steamid64>        who uploaded it
+      recorder_name=<text>        who uploaded it, by name (any name the account used)
       stage=<id>                  stage id (from the replay header; replays not read yet never match)
       rounds_to_win=<1-5>         the match's rounds to win (2 = the usual first to 2)
       netplay=0|1                 1 online, 0 local versus on one PC
+      round_time=<0-99>           the round timer in seconds (99 the usual, 0 no timer)
+      stylish=0|1                 the searched side played with Stylish controls (1) or not (0);
+                                  with no player, name or character: 1 either side did, 0 neither
     Order: sort=newest|oldest (match date) or uploaded (newest upload first). Pages: limit (max
     500), then cursor=<next_cursor of the previous page>. count=1 adds the number of matches
     (up to 10000, then count_capped)."""
@@ -190,6 +194,9 @@ def replays():
     stage = arg_int("stage", 0, 255)
     rounds_to_win = arg_int("rounds_to_win", 1, 5)
     netplay = arg_int("netplay", 0, 1)
+    round_time = arg_int("round_time", 0, 255)
+    stylish = arg_int("stylish", 0, 1)
+    recorder_name = (request.args.get("recorder_name") or "").strip()
     sort = arg_choice("sort", ("newest", "oldest", "uploaded"), "newest")
     limit = arg_int("limit", 1, MAX_LIMIT) or 100
     cursor = request.args.get("cursor")
@@ -211,7 +218,8 @@ def replays():
         return [r["steamid64"] for r in cur.fetchall()]
     name_ids = ids_named(name) if name else None
     opp_name_ids = ids_named(opp_name) if opp_name else None
-    if name_ids == [] or opp_name_ids == []:
+    recorder_ids = ids_named(recorder_name) if recorder_name and recorder is None else None
+    if name_ids == [] or opp_name_ids == [] or recorder_ids == []:
         conn.close()
         return jsonify({"replays": [], "next_cursor": None, **({"count": 0, "count_capped": False} if want_count else {})})
     sided = player is not None or character is not None or name_ids is not None or opponent is not None or \
@@ -251,6 +259,8 @@ def replays():
             w.append(f"p{other}_level >= ?"); v.append(opp_min_level)
         if opp_max_level is not None:
             w.append(f"p{other}_level <= ?"); v.append(opp_max_level)
+        if stylish is not None:   # p<n>_flags bit 1: Stylish controls (the replay header)
+            w.append(f"(p{me}_flags & 2) {'<>' if stylish else '='} 0")
         return w, v
 
     common, cv = [], []
@@ -272,7 +282,11 @@ def replays():
             common.append(f"{col} <= ?"); cv.append(hi)
     if recorder is not None:
         common.append("recorder_steamid64 = ?"); cv.append(recorder)
-    for col, val in (("stage", stage), ("rounds_to_win", rounds_to_win), ("netplay", netplay)):
+    elif recorder_ids is not None:
+        common.append(f"recorder_steamid64 IN ({','.join('?' * len(recorder_ids))})"); cv += recorder_ids
+    if stylish is not None and not sided:
+        common.append("((p1_flags & 2) <> 0 OR (p2_flags & 2) <> 0)" if stylish else "(p1_flags & 2) = 0 AND (p2_flags & 2) = 0")
+    for col, val in (("stage", stage), ("rounds_to_win", rounds_to_win), ("netplay", netplay), ("round_time", round_time)):
         if val is not None:
             common.append(f"{col} = ?"); cv.append(val)
     page, pv = [], []
@@ -330,7 +344,8 @@ def replays():
     out = {"replays": [row_out(r) for r in rows], "next_cursor": encode_cursor(rows[-1], sort_col) if more and rows else None}
     simple = player is not None and side == "any" and name_ids is None and opp_name_ids is None and result == "any" \
         and winner is None and p1c is None and p2c is None and recorder is None \
-        and all(v is None for v in (min_level, max_level, opp_min_level, opp_max_level, date_from, date_to, up_from, up_to)) \
+        and all(v is None for v in (min_level, max_level, opp_min_level, opp_max_level, date_from, date_to, up_from, up_to,
+                                    stage, rounds_to_win, netplay, round_time, stylish, recorder_ids)) \
         and not (opponent is not None and opp_char is not None)
     if want_count and simple:
         # A player's games (on a character, against a character or against one account) are in

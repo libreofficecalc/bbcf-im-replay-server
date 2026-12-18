@@ -170,6 +170,19 @@ function route() {
 }
 const go = (path, params) => { location.hash = "#" + path + qs(params || {}); };
 const view = () => $("#view");
+// Every render() is numbered. A page's code that waited for the server checks that its render is
+// still the current one (current(tok)) before writing: an answer that arrives after the visitor
+// moved on (another page, the same page with other filters) is dropped instead of being written
+// over the new page, or into an element the new page no longer has.
+let renderSeq = 0;
+const current = tok => tok === renderSeq;
+// innerHTML into an element that may be gone by now (a stale answer): false when it is.
+function put(el, html) {
+  if (typeof el === "string") el = $(el);
+  if (!el || !el.isConnected) return false;
+  el.innerHTML = html;
+  return true;
+}
 const loadingHtml = '<div class="centre"><span class="faint loading">Loading</span></div>';
 const failHtml = e => `<div class="centre"><div><div class="err">Could not load this.</div><div class="faint">${esc(e && e.message || e)}</div></div></div>`;
 
@@ -237,8 +250,9 @@ function playerMenu(id, name, withProfile, character) {
 // ---------------------------------------------------------------------------------------------
 // Pickers: a character (box with the portrait, a grid of 36 portraits) and a rank (typeable list)
 let openPop = null;
-function closePops() { if (openPop) { openPop.remove(); openPop = null; } document.querySelectorAll(".pick.open").forEach(p => p.classList.remove("open")); }
-document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, #rfb, .rankbox")) closePops(); });
+function closePops() { if (openPop) { openPop.remove(); openPop = null; } document.querySelectorAll(".pick.open, .fb-char.open, .fb-more.open").forEach(p => p.classList.remove("open")); }
+// (a rank list opened from inside a panel is a pop of its own: a click in it keeps the panel)
+document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, .fb-char, #rfb, .rankbox, .rlist")) closePops(); });
 function placePop(pop, anchor) {
   const r = anchor.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left + scrollX, scrollX + innerWidth - pop.offsetWidth - 8)) + "px";
@@ -373,7 +387,7 @@ function colTitles(cols, sort, desc, template, gap) {
   return `<div class="cols" style="grid-template-columns:${template}${gap ? ";column-gap:" + gap : ""}">${cols.map(([k, t, tip, can, align]) => {
     const cur = can && k === sort;
     const full = [tip, can ? "Click to sort by this; again to reverse" : ""].filter(Boolean).join("\n");
-    return `<span class="${can ? "sort" : ""}${cur ? " cur" + (desc ? "" : " asc") : ""}${align === "r" ? " ar" : ""}" data-sort="${can ? k : ""}"${tipAttr(full)}>${esc(t)}</span>`;
+    return `<span class="${can ? "sort" : ""}${cur ? " cur" + (desc ? "" : " asc") : ""}${align === "r" ? " ar" : align === "c" ? " ac" : ""}" data-sort="${can ? k : ""}"${tipAttr(full)}>${esc(t)}</span>`;
   }).join("")}</div>`;
 }
 const steamSeed = profiles => { for (const [id, p] of Object.entries(profiles || {})) if (!steamKnown.has(id)) steamKnown.set(id, p); };
@@ -393,8 +407,10 @@ function bindSort(root, sort, desc, apply, ascFirst = []) {
 const ov = { muCharacter: -1, muOpponent: -1, muMinGames: 0, muRanked: true, muSort: 1, muDesc: false, byYear: false };
 
 async function pageOverview() {
+  const tok = renderSeq;
   view().innerHTML = loadingHtml;
   const o = await api("/api/v2/stats/overview");
+  if (!current(tok)) return;
   const perDay = (o.uploads_per_day || []).slice(-30);
   const maxDay = Math.max(1, ...perDay.map(d => d[1]));
   view().innerHTML = `
@@ -438,69 +454,134 @@ async function pageOverview() {
   drawColours(o);
 }
 
+// A table in a card: a search box at the card's top right, sortable column titles that scroll
+// with the rows (sticky, inside the same scroll box: the rows' scrollbar takes the same width
+// from both, so every title stays over its column) and the rows.
+// cols: [key, title, tip, sortable, "r" right-aligned]
+function cardTable(el, { title, sub, searchId, searchPh, searchVal, listId }) {
+  el.innerHTML = `<div class="ttl">${title}</div><div class="sub">${sub}</div>
+    <div class="cardsearch"><input type="search" id="${searchId}" value="${esc(searchVal)}" placeholder="${esc(searchPh)}" autocomplete="off"></div>
+    <div class="scroll tbl" id="${listId}"></div>`;
+}
+function tableHead(cols, sort, desc, template, gap) {
+  return colTitles(cols, sort, desc, template, gap).replace('<div class="cols"', '<div class="cols sticky"');
+}
+// Typing in a card's search box: the list follows after a short pause (each answer checked
+// against the newest search, so a slow early answer never replaces a later one).
+function bindSearch(input, onSearch, delay = 250) {
+  let t = 0;
+  input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => onSearch(input.value.trim()), delay); });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") { clearTimeout(t); onSearch(input.value.trim()); } });
+}
+
 // Biggest rivalries (/api/v2/stats/rivalries, migration 012): the pairs of players who met most.
-let rivLimit = 10;
+// Searched (a player's name: that player on the left) and sorted by the server, every column.
+const riv = { q: "", sort: "games", desc: true, limit: 20 };
+let rivSeq = 0;
+const RIV_COLS = [["games", "#", "Their place among the biggest rivalries", true], ["player", "PLAYER", "", true],
+  ["record", "RECORD", "Wins of each, left - right. Sorted by the left player's share of the wins", true, "c"],
+  ["opponent", "OPPONENT", "", true, "r"], ["games", "GAMES", "", true, "r"], ["last", "LAST GAME", "Their last replay together", true, "r"]];
 async function drawRivalries() {
   const el = $("#rivCard");
   if (!el) return;
-  const head = `<div class="ttl">Biggest rivalries</div><div class="sub">The two players who met each other most often. Click a pair for their replays together.</div>`;
-  if (!el.querySelector(".scroll")) el.innerHTML = head + loadingHtml;
+  if (!$("#rivList")) {
+    cardTable(el, { title: `Biggest rivalries <span class="faint" id="rivCount"></span>`, sub: "The two players who met each other most often. Click a pair for their replays together.",
+      searchId: "rivQ", searchPh: "Search a player", searchVal: riv.q, listId: "rivList" });
+    bindSearch($("#rivQ"), q => { if (q.length === 1) return; riv.q = q; riv.limit = 20; drawRivalries(); });
+    $("#rivList").innerHTML = loadingHtml;
+  }
+  const list = $("#rivList"), seq = ++rivSeq;
+  const tpl = "2.9em minmax(0,1fr) 8.5em minmax(0,1fr) 4.2em 7.6em", gap = "10px";
   let d;
-  try { d = await api("/api/v2/stats/rivalries?limit=" + rivLimit); }
-  catch (e) { el.innerHTML = head + failHtml(e); return; }
-  if (!el.isConnected) return;
+  try { d = await api("/api/v2/stats/rivalries" + qs({ limit: riv.limit, q: riv.q, sort: riv.sort, order: riv.desc ? "desc" : "asc" })); }
+  catch (e) { if (seq === rivSeq) put(list, failHtml(e)); return; }
+  if (seq !== rivSeq || !list.isConnected) return;
   steamSeed(d.steam);
-  const tpl = "1.6em minmax(0,1fr) 8.5em minmax(0,1fr) 4em 7.6em", gap = "10px";
-  const who = (id, name, c, right) => `<span class="rv-p${right ? " r" : ""}">${spr(c, "ic2" + (right ? "" : " flip"))}${avatar(name, 1.9, id)}
+  const who = (id, name, c, right) => `<span class="rv-p${right ? " r" : ""}">${spr(c, "ic26 hat" + (right ? "" : " flip"))}${avatar(name, 1.9, id)}
     <span class="rv-n"><a class="ell" href="#/player/${esc(id)}"${tipAttr("Click: their profile")}>${pname(name, id)}</a><span class="faint ell">${c != null ? esc(charName(c)) : ""}</span></span></span>`;
-  const rows = (d.rivalries || []).map((r, i) => {
+  const rows = (d.rivalries || []).map(r => {
     const draws = r.games - r.a_wins - r.b_wins, ra = r.games ? r.a_wins / r.games : 0, rb = r.games ? r.b_wins / r.games : 0;
     const tip = rtip({ t: `${r.a_name} vs ${r.b_name}`, s: `${Num(r.games)} games against each other`,
       r: [[r.a_name, `${Num(r.a_wins)} wins (${Percent(ra)})`, rateColour(ra)], [r.b_name, `${Num(r.b_wins)} wins (${Percent(rb)})`, rateColour(rb)],
         ...(draws > 0 ? [["Draws", Num(draws)]] : []), ["Last game", r.last_played ? `${Day(r.last_played)} (${Ago(r.last_played)})` : "-"]],
       h: ["Click: their replays together", "Click a name: their profile"] });
     return `<div class="lrow rv" data-a="${esc(r.a)}" data-b="${esc(r.b)}" data-an="${esc(r.a_name)}" data-bn="${esc(r.b_name)}" style="grid-template-columns:${tpl};column-gap:${gap}"${tip}>
-      <span class="faint num">${i + 1}</span>${who(r.a, r.a_name, r.a_character, false)}
+      <span class="faint num">${r.rank != null ? Num(r.rank) : ""}</span>${who(r.a, r.a_name, r.a_character, false)}
       <span class="rv-rec"><span class="num"><b style="color:${rateColour(ra)}">${Num(r.a_wins)}</b><span class="faint"> - </span><b style="color:${rateColour(rb)}">${Num(r.b_wins)}</b></span>
         <span class="rv-bar"><i style="width:${(100 * ra).toFixed(1)}%;background:${rateColour(ra)}"></i><i style="width:${(100 * rb).toFixed(1)}%;background:${rateColour(rb)}"></i></span></span>
       ${who(r.b, r.b_name, r.b_character, true)}
       <span class="soft num ar">${Num(r.games)}</span><span class="faint ar">${esc(Ago(r.last_played))}</span></div>`;
   }).join("");
-  el.innerHTML = head.replace("</div><div class=\"sub\">", ` <span class="faint">${Num(d.pairs)} pairs with ${d.min_games}+ games</span></div><div class="sub">`)
-    + colTitles([["", "#", "", false], ["", "PLAYER", "", false], ["", "RECORD", "Wins of each, left - right", false], ["", "OPPONENT", "", false], ["", "GAMES", "", false, "r"], ["", "LAST GAME", "Their last replay together", false, "r"]], "", false, tpl, gap)
-    + `<div class="scroll">${rows || '<div class="centre faint" style="min-height:8em">No two players have met that often yet.</div>'}
-      ${(d.rivalries || []).length >= rivLimit && rivLimit < 100 ? `<button class="btn ghost wide" id="rvmore">Show more</button>` : ""}</div>`;
-  el.querySelectorAll(".lrow.rv").forEach(r => r.addEventListener("click", e => {
+  const matched = d.matched != null ? d.matched : d.pairs;
+  const cnt = $("#rivCount");
+  if (cnt) cnt.textContent = riv.q ? `${Num(matched)} of ${Num(d.pairs)} pairs` : `${Num(d.pairs)} pairs with ${d.min_games}+ games`;
+  const shown = (d.rivalries || []).length;
+  list.innerHTML = tableHead(RIV_COLS, riv.sort === "games" ? "games" : riv.sort, riv.desc, tpl, gap)
+    + (rows || `<div class="centre faint" style="min-height:8em">${riv.q ? "No rivalry with a player of that name." : "No two players have met that often yet."}</div>`)
+    + (shown < matched && riv.limit < 100 ? `<button class="btn ghost wide" id="rvmore">Show more</button>` : "");
+  // "#" and GAMES are the same order: only one of them shows the arrow
+  const t = list.querySelectorAll(".cols > span");
+  if (riv.sort === "games" && t[0]) t[0].classList.remove("cur", "asc");
+  list.querySelectorAll(".lrow.rv").forEach(r => r.addEventListener("click", e => {
     if (e.target.closest("a")) return;
     go("/replays", { player: r.dataset.a, pname: fullName(r.dataset.an, r.dataset.a), opponent: r.dataset.b, oname: fullName(r.dataset.bn, r.dataset.b), sort: "newest" });
   }));
+  bindSort(list, riv.sort, riv.desc, (k, dsc) => { riv.sort = k; riv.desc = dsc; riv.limit = 20; drawRivalries(); }, ["player", "opponent"]);
   const more = $("#rvmore");
-  if (more) more.onclick = () => { more.disabled = true; more.textContent = "Loading..."; rivLimit = Math.min(100, rivLimit + 20); drawRivalries(); };
-  steamApply(el);
-  steamFill(el);
+  if (more) more.onclick = () => { more.disabled = true; more.textContent = "Loading..."; riv.limit = Math.min(100, riv.limit + 20); drawRivalries(); };
+  steamApply(list);
+  steamFill(list);
 }
 
 // How the matches were played (the replay headers, migration 012): online or on one PC, Stylish.
+// Every character's Stylish share, searchable by name and sortable by each column (all in the
+// overview's numbers: no call).
+const sty = { q: "", sort: "share", desc: true };
+const STY_COLS = [["name", "CHARACTER", "", true], ["share", "STYLISH", "Share of their players who used Stylish controls", true],
+  ["share", "", "", false], ["n", "PLAYED", "Times the character was played (each side of a match counts)", true, "r"]];
 function drawPlay(o) {
   const el = $("#playCard");
+  if (!el) return;
   const on = o.online_matches || 0, loc = o.local_matches || 0, tot = on + loc;
-  const sty = (o.stylish || []).map(([c, st, te]) => ({ c, st, te, n: st + te, r: st + te ? st / (st + te) : 0 }));
-  const stAll = sty.reduce((a, x) => a + x.st, 0), nAll = sty.reduce((a, x) => a + x.n, 0);
-  const most = sty.filter(x => x.n >= 500).sort((a, b) => b.r - a.r).slice(0, 5);
+  const all = (o.stylish || []).map(([c, st, te]) => ({ c, st, te, n: st + te, r: st + te ? st / (st + te) : 0 })).filter(x => x.n > 0);
+  const stAll = all.reduce((a, x) => a + x.st, 0), nAll = all.reduce((a, x) => a + x.n, 0);
   el.innerHTML = `<div class="ttl">How they play</div><div class="sub">From the settings each replay file keeps.</div>
     ${tot ? `<div class="split"${tipAttr(`${Num(on)} online matches\n${Num(loc)} local versus matches (two players on one PC)`)}>
       <div class="split-l"><b>${Percent(on / tot)}</b> online</div><div class="split-r"><b>${(100 * loc / tot).toFixed(1)}%</b> on one PC</div>
       <span class="rv-bar big"><i style="width:${(100 * on / tot).toFixed(2)}%;background:var(--accent)"></i><i style="width:${(100 * loc / tot).toFixed(2)}%;background:var(--faint)"></i></span></div>` : ""}
     ${nAll ? `<div class="kv"><span>Stylish controls</span><b>${(100 * stAll / nAll).toFixed(1)}%</b><span class="faint">of the players in a match</span></div>
-      <div class="cap small faint" style="margin:10px 0 4px">MOST STYLISH CHARACTERS</div>
-      <div class="scroll">${most.map(x => `<div class="lrow" data-c="${x.c}" style="grid-template-columns:minmax(0,1fr) 5em 3.6em;column-gap:10px"${tipAttr(`${charName(x.c)}: ${Num(x.st)} of ${Num(x.n)} played with Stylish controls\nClick: their replays`)}>
-        <span class="cell">${spr(x.c)}<span class="ell">${esc(charName(x.c))}</span></span><span class="pbar"><i style="width:${(100 * x.r / Math.max(0.01, most[0].r)).toFixed(1)}%"></i></span>
-        <span class="num ar soft">${(100 * x.r).toFixed(1)}%</span></div>`).join("")}</div>` : ""}`;
-  el.querySelectorAll(".lrow[data-c]").forEach(r => r.addEventListener("click", () => go("/replays", { character: r.dataset.c })));
+      <div class="subhead"><span class="cap small faint">STYLISH BY CHARACTER</span><input type="search" id="styQ" value="${esc(sty.q)}" placeholder="Search a character" autocomplete="off"></div>
+      <div class="scroll tbl" id="styList"></div>` : ""}`;
+  if (!nAll) return;
+  const tpl = "minmax(0,1fr) minmax(3em,6em) 3.6em 4.6em", gap = "10px";
+  const top = Math.max(0.0001, ...all.map(x => x.r));
+  const rowsOf = () => {
+    const t = sty.q.toLowerCase();
+    const rows = all.filter(x => !t || charName(x.c).toLowerCase().includes(t));
+    const k = sty.sort;
+    rows.sort((x, y) => {
+      const c = k === "name" ? charName(x.c).localeCompare(charName(y.c)) : k === "n" ? x.n - y.n : x.r - y.r;
+      return (sty.desc ? -c : c) || y.n - x.n;
+    });
+    return rows;
+  };
+  const list = $("#styList");
+  const fill = () => {
+    const rows = rowsOf();
+    list.innerHTML = tableHead(STY_COLS, sty.sort, sty.desc, tpl, gap) + (rows.map(x => `<div class="lrow" data-c="${x.c}" style="grid-template-columns:${tpl};column-gap:${gap}"${tipAttr(`${charName(x.c)}: ${Num(x.st)} of ${Num(x.n)} played with Stylish controls\nClick: their replays`)}>
+        <span class="cell">${spr(x.c, "ic22 hat")}<span class="ell">${esc(charName(x.c))}</span></span><span class="pbar"><i style="width:${(100 * x.r / top).toFixed(1)}%"></i></span>
+        <span class="num ar soft">${(100 * x.r).toFixed(1)}%</span><span class="num ar faint">${Short(x.n)}</span></div>`).join("")
+      || '<div class="centre faint" style="min-height:6em">No character by that name.</div>');
+    list.querySelectorAll(".lrow[data-c]").forEach(r => r.addEventListener("click", () => go("/replays", { character: r.dataset.c })));
+    bindSort(list, sty.sort, sty.desc, (k, dsc) => { sty.sort = k; sty.desc = dsc; fill(); }, ["name"]);
+  };
+  fill();
+  bindSearch($("#styQ"), q => { sty.q = q; fill(); }, 60);
 }
 
 function drawStages(o) {
   const el = $("#stageCard");
+  if (!el) return;
   const rows = (o.stages || []).filter(x => x[1] > 0), tot = rows.reduce((a, x) => a + x[1], 0), top = Math.max(1, ...rows.map(x => x[1]));
   el.innerHTML = `<div class="ttl">Most played stages</div><div class="sub">Where the matches were fought. Click one for its replays.</div>
     <div class="scroll">${rows.map(([id, n]) => `<div class="lrow stg-row" data-s="${id}" style="grid-template-columns:5.4em minmax(0,1fr) minmax(4em,7em) 3.6em;column-gap:10px"${tipAttr(`${stageName(id)}\n${Num(n)} matches (${(100 * n / tot).toFixed(1)}%)\nClick: its replays`)}>
@@ -512,6 +593,7 @@ function drawStages(o) {
 
 function drawMusic(o) {
   const el = $("#musicCard");
+  if (!el) return;
   const rows = (o.music || []).filter(x => x[1] > 0), tot = rows.reduce((a, x) => a + x[1], 0), top = Math.max(1, ...rows.map(x => x[1]));
   el.innerHTML = `<div class="ttl">Most heard music</div><div class="sub">The battle theme each match played to.</div>
     <div class="scroll">${rows.map(([id, n], i) => `<div class="lrow" style="grid-template-columns:1.8em minmax(0,1fr) minmax(4em,7em) 3.6em;column-gap:10px;cursor:default"${tipAttr(`${musicName(id)}\n${Num(n)} matches (${(100 * n / tot).toFixed(1)}%)`)}>
@@ -523,6 +605,7 @@ function drawMusic(o) {
 // Each character's most picked colour (the colour pictures, tools/make_colour_sprites.py).
 function drawColours(o) {
   const el = $("#colCard");
+  if (!el) return;
   const by = {};
   for (const [c, slot, n] of o.colours || []) (by[c] = by[c] || []).push([slot, n]);
   const cells = Object.keys(by).map(Number).sort((a, b) => charName(a).localeCompare(charName(b))).map(c => {
@@ -539,6 +622,7 @@ function drawCharacters(o) {
   const chars = (o.characters || []).slice().sort((a, b) => b.games - a.games);
   const total = chars.reduce((s, c) => s + c.games, 0), top = Math.max(1, ...chars.map(c => c.games));
   const el = $("#charsCard");
+  if (!el) return;
   el.innerHTML = `<div class="ttl">Characters</div><div class="sub">Play rate and win rate. Click one for its replays.</div>
     <div class="scroll">${chars.map(c => {
       const share = total ? c.games / total : 0, rate = c.games ? c.wins / c.games : 0;
@@ -564,6 +648,7 @@ function drawCharacters(o) {
 
 function drawMatchups(o) {
   const el = $("#muCard");
+  if (!el) return;
   const games = {}, wins = {};
   for (const [a, b, g, w, rg, rw] of o.matchups || []) {
     games[a * 64 + b] = ov.muRanked ? rg : g;
@@ -624,6 +709,7 @@ function drawRanks(o) {
   for (let r = 36; r <= 40; ++r) b.push({ label: rankName(r), n: sum(r, r), r, lo: r, hi: r });
   const top = Math.max(1, ...b.map(x => x.n));
   const el = $("#ranksCard");
+  if (!el) return;
   el.innerHTML = `<div class="ttl">Players by rank</div><div class="sub">Each player at their highest rank. Click a bar to list them.</div>
     <div class="bars">${b.map(x => `<div class="b" data-lo="${x.lo}" data-hi="${x.hi}"${tipAttr(`${x.label}: ${Num(x.n)} players\nClick: list them`)}>
       <span class="n">${Short(x.n)}</span><i style="height:calc((100% - 3.2em) * ${(x.n / top).toFixed(4)});min-height:2px;background:${rankColour(x.r)};opacity:.8"></i>
@@ -637,6 +723,7 @@ function drawRanks(o) {
 
 function drawActivity(o) {
   const el = $("#actCard");
+  if (!el) return;
   const per = o.matches_per_month || [];
   let bars;
   if (ov.byYear) {
@@ -739,9 +826,11 @@ async function pagePlayers(p) {
     if (named.length) base.plays = named.join(",");
   }
   let shown = 0;
+  const tok = renderSeq;
   const more = async first => {
     try {
       const d = await api("/api/v2/directory" + qs({ ...base, limit: 50, offset: shown }));
+      if (!current(tok) || !$("#prows")) return;
       if (first) {
         const parts = [`${Num(d.total)} players`];
         if (f.character >= 0 && f.opponent >= 0) {
@@ -750,6 +839,7 @@ async function pagePlayers(p) {
             const m = (o.matchups || []).find(x => x[0] === f.character && x[1] === f.opponent);
             if (m) { const g = f.ranked ? m[4] : m[2], w = f.ranked ? m[5] : m[3]; parts.push(`${charName(f.character)} wins ${Percent(g ? w / g : 0)} of ${Num(g)} games against ${charName(f.opponent)}`); }
           } catch (e) { /* the subtitle only */ }
+          if (!current(tok)) return;
         } else if (f.character >= 0) parts.push(`numbers on ${charName(f.character)} only`);
         if (named.length) parts.push(`including everyone who played ${named.slice(0, 3).map(charName).join(", ")}`);
         if (f.ranked) parts.push("games with a LV1 / AUTH player left out");
@@ -761,7 +851,7 @@ async function pagePlayers(p) {
       shown += d.players.length;
       $("#pmore").innerHTML = shown < d.total ? '<button class="btn" style="width:100%" id="pm">Show more</button>' : "";
       if (shown < d.total) $("#pm").onclick = () => more(false);
-    } catch (e) { $("#prows").innerHTML = failHtml(e); }
+    } catch (e) { if (current(tok)) put("#prows", failHtml(e)); }
   };
   $("#prows").addEventListener("click", e => {
     const r = e.target.closest(".prow");
@@ -813,10 +903,12 @@ const standingText = s => {
 const standingTip = (s, what) => s ? `${Num(s.higher)} of ${Num(s.ranked_players)} ranked players${what} reached a higher rank; ${Num(s.same - 1)} others reached the same one.` : "";
 
 async function pagePlayer(id, p) {
+  const tok = renderSeq;
   view().innerHTML = loadingHtml;
   const sel = p.character !== undefined && p.character !== "" ? +p.character : -1;
   // One call: the profile, the rank chart's points and the Steam names the server knows.
   const pr = await api(`/api/v2/players/${encodeURIComponent(id)}/profile${sel >= 0 ? "?character=" + sel : ""}`);
+  if (!current(tok)) return;
   steamSeed(pr.steam);
   if (prof.key !== id + "_" + sel) { prof.year = ""; prof.key = id + "_" + sel; }
   const chars = pr.characters || [];
@@ -1103,7 +1195,7 @@ async function profileHistory(id, pr, sel, cursor, keep) {
   const list = $("#phl");
   let d;
   try { d = await api("/api/v2/replays" + qs({ player: id, character: sel >= 0 ? sel : "", limit: 30, sort: "newest", cursor: cursor || "" })); }
-  catch (e) { list.innerHTML = failHtml(e); return; }
+  catch (e) { put(list, failHtml(e)); return; }
   if (!list.isConnected) return;
   const rows = (d.replays || []).map(r => histRow(r, id)).join("");
   const more = d.next_cursor ? `<button class="btn ghost wide" id="phmore">Show more</button>` : "";
@@ -1137,12 +1229,14 @@ function histRow(r, id) {
 // stood), the faint one the highest rank seen in that stretch (how high they got).
 async function profileRanks(id, sel, best, first) {
   const el = $("#prank");
+  if (!el) return;
   const head = `<div class="ttl">Rank over time <span class="faint">on ${esc(charName(sel))}</span></div><div class="sub">${best === "best" ? "Their highest-ranked character" : best === "most" ? "Their most played character" : "Their rank, oldest to newest"}</div>`;
   let h = !prof.year && first && first.character === sel ? first : null;
   if (!h) {
     el.innerHTML = head + loadingHtml;
     try { h = await api(`/api/v2/players/${encodeURIComponent(id)}/history?points=120&character=${sel}${prof.year ? "&year=" + prof.year : ""}`); }
-    catch (e) { el.innerHTML = head + failHtml(e); return; }
+    catch (e) { put(el, head + failHtml(e)); return; }
+    if (!el.isConnected) return;
   }
   const years = (h.years || []).slice().sort((a, b) => b.year - a.year);
   el.innerHTML = head + `
@@ -1204,87 +1298,106 @@ function rankChart(box, h) {
 
 // =============================================================================================
 // Replays (ReplayBrowserWindow, "Online database")
+// The filter bar: one row with who against whom (a name box with suggestions and a character
+// chip per side), "More filters", the order and Search; under it, every other filter that is on
+// as a chip that removes it, and "Clear all". The rest of the filters live in the "More filters"
+// panel, edited as a draft and applied together. Everything is in the address (#/replays?...), so
+// a reload or a shared link shows the same search.
 const LIMIT = 100;
-async function pageReplays(p) {
-  const f = {
-    player: p.player || "", pname: p.pname || "", name: p.name || "",
-    character: p.character !== undefined && p.character !== "" ? +p.character : -1,
+const SORTS = [["uploaded", "Newest uploads", "Newest first, by when the replay was uploaded"],
+  ["newest", "Newest matches", "Newest first, by when the match was played"],
+  ["oldest", "Oldest matches", "Oldest first, by when the match was played"]];
+const ROUND_TIMES = [[99, "99 s (usual)"], [75, "75 s"], [60, "60 s"], [45, "45 s"], [30, "30 s"], [0, "No timer"]];
+const ROUNDS = [[1, "First to 1"], [2, "First to 2 (usual)"], [3, "First to 3"]];
+const ANY_CHAR = '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.3 0-8 1.7-8 5v1h16v-1c0-3.3-4.7-5-8-5z" opacity=".55"/></svg>';
+const FUNNEL = '<svg viewBox="0 0 14 14" width="14" height="14"><path d="M0 1h14L8.5 7.5V13l-3-1.5V7.5z" fill="currentColor"/></svg>';
+const SEARCH_ICON = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/></svg>';
+const optInt = v => v !== undefined && v !== "" && v !== null && !isNaN(+v) ? +v : -1;
+const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+
+function replayFilters(p) {
+  return {
+    player: p.player || "", pname: p.pname || "", name: p.name || "", character: optInt(p.character),
     // the opponent as an account (a profile's "most played against"): its id filters, its name shows;
     // an older link put the id in opponent_name
     opponent: p.opponent || steamOf(p.opponent_name || ""), oname: p.oname || "",
-    opponent_name: steamOf(p.opponent_name || "") ? "" : p.opponent_name || "", opponent_character: p.opponent_character !== undefined && p.opponent_character !== "" ? +p.opponent_character : -1,
-    winner: p.winner || "", min_level: +p.min_level || 0, opponent_min_level: +p.opponent_min_level || 0,
-    from: p.from || "", to: p.to || "", sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0),
-    stage: p.stage !== undefined && p.stage !== "" ? +p.stage : -1, netplay: p.netplay === "0" || p.netplay === "1" ? p.netplay : "" };
-  const state = () => ({ player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent: f.opponent, oname: f.oname, opponent_name: f.opponent_name,
-    opponent_character: f.opponent_character >= 0 ? f.opponent_character : "", winner: f.winner, min_level: f.min_level || "",
-    opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to, sort: f.sort === "uploaded" ? "" : f.sort,
-    stage: f.stage >= 0 ? f.stage : "", netplay: f.netplay });
-  const set = ch => go("/replays", { ...state(), page: "", ...ch });
-  const extra = [f.winner, f.min_level, f.opponent_min_level, f.from || f.to, f.stage >= 0, f.netplay].filter(Boolean).length;
-  const leftName = f.character >= 0 ? charName(f.character) : f.pname || f.name || "the left side";
-  const rightName = f.opponent_character >= 0 ? charName(f.opponent_character) : f.oname || f.opponent_name || "the right side";
-  // A chosen account: its name (never the bare Steam ID), the filter underneath is the ID.
-  const who = (id, name, x, tip) => `<span class="pick acct" style="width:220px;color:var(--accent-hover);justify-content:space-between;cursor:default"${tipAttr(tip)}>
-    <span class="ell" data-acct="${esc(id)}">${name ? pname(name, id) : '<span class="faint">...</span>'}</span><button class="btn ghost" id="${x}" style="height:26px;padding:0 8px"${tipAttr("Any player")}>x</button></span>`;
+    opponent_name: steamOf(p.opponent_name || "") ? "" : p.opponent_name || "", opponent_character: optInt(p.opponent_character),
+    winner: p.winner === "win" || p.winner === "loss" ? p.winner : "", min_level: +p.min_level || 0, opponent_min_level: +p.opponent_min_level || 0,
+    from: isDate(p.from) ? p.from : "", to: isDate(p.to) ? p.to : "",
+    uploaded_from: isDate(p.uploaded_from) ? p.uploaded_from : "", uploaded_to: isDate(p.uploaded_to) ? p.uploaded_to : "",
+    stage: optInt(p.stage), netplay: p.netplay === "0" || p.netplay === "1" ? p.netplay : "",
+    round_time: optInt(p.round_time), rounds: optInt(p.rounds), stylish: p.stylish === "0" || p.stylish === "1" ? p.stylish : "",
+    recorder: (p.recorder || "").trim(),
+    sort: ["newest", "oldest"].includes(p.sort) ? p.sort : "uploaded", page: +(p.page || 0) };
+}
+// The address of a set of filters (only what is set; the defaults stay out of it).
+function replayState(f) {
+  return { player: f.player, pname: f.pname, name: f.name, character: f.character >= 0 ? f.character : "", opponent: f.opponent, oname: f.oname,
+    opponent_name: f.opponent_name, opponent_character: f.opponent_character >= 0 ? f.opponent_character : "", winner: f.winner,
+    min_level: f.min_level || "", opponent_min_level: f.opponent_min_level || "", from: f.from, to: f.to,
+    uploaded_from: f.uploaded_from, uploaded_to: f.uploaded_to, stage: f.stage >= 0 ? f.stage : "", netplay: f.netplay,
+    round_time: f.round_time >= 0 ? f.round_time : "", rounds: f.rounds >= 0 ? f.rounds : "", stylish: f.stylish, recorder: f.recorder,
+    sort: f.sort === "uploaded" ? "" : f.sort };
+}
+// The filters behind "More filters" that are on, each as [label, the change that removes it].
+function moreChips(f) {
+  const left = f.character >= 0 ? charName(f.character) : f.pname || f.name || "Left side";
+  const right = f.opponent_character >= 0 ? charName(f.opponent_character) : f.oname || f.opponent_name || "Right side";
+  const range = (a, b) => a && b ? `${a} to ${b}` : a ? `from ${a}` : `until ${b}`;
+  const out = [];
+  if (f.winner) out.push([`Winner: ${f.winner === "win" ? left : right}`, { winner: "" }]);
+  if (f.min_level) out.push([`${left}: ${rankName(f.min_level)}+`, { min_level: "" }, rankColour(f.min_level)]);
+  if (f.opponent_min_level) out.push([`${right}: ${rankName(f.opponent_min_level)}+`, { opponent_min_level: "" }, rankColour(f.opponent_min_level)]);
+  if (f.from || f.to) out.push([`Played ${range(f.from, f.to)}`, { from: "", to: "" }]);
+  if (f.uploaded_from || f.uploaded_to) out.push([`Uploaded ${range(f.uploaded_from, f.uploaded_to)}`, { uploaded_from: "", uploaded_to: "" }]);
+  if (f.stage >= 0) out.push([`Stage: ${stageName(f.stage)}`, { stage: "" }]);
+  if (f.netplay) out.push([f.netplay === "1" ? "Online" : "On one PC", { netplay: "" }]);
+  if (f.rounds >= 0) out.push([(ROUNDS.find(r => r[0] === f.rounds) || [0, `First to ${f.rounds}`])[1], { rounds: "" }]);
+  if (f.round_time >= 0) out.push([`Timer: ${(ROUND_TIMES.find(r => r[0] === f.round_time) || [0, f.round_time + " s"])[1]}`, { round_time: "" }]);
+  if (f.stylish) out.push([`${left}: ${f.stylish === "1" ? "Stylish" : "Technical"} controls`, { stylish: "" }]);
+  if (f.recorder) out.push([`Uploaded by ${f.recorder}`, { recorder: "" }]);
+  return out;
+}
+
+async function pageReplays(p) {
+  const tok = renderSeq;
+  const f = replayFilters(p);
+  const set = ch => go("/replays", { ...replayState(f), page: "", ...ch });
+  const chips = moreChips(f);
+  const any = chips.length || f.player || f.name || f.opponent || f.opponent_name || f.character >= 0 || f.opponent_character >= 0;
+  // A side: the chosen account (avatar, name, x) or a name box with suggestions, and its character chip.
+  const side = (k, id, name, typed, charId, c, ph) => `<div class="fb-side">
+      ${id ? `<span class="fb-who acct"${tipAttr("Steam ID " + id)}>${avatar(name || "?", 1.5, id)}<span class="ell" data-acct="${esc(id)}">${name ? pname(name, id) : '<span class="faint">...</span>'}</span>
+        <button class="fb-x" id="${k}x"${tipAttr("Any player")} aria-label="Any player">&times;</button></span>`
+      : `<label class="fb-who">${SEARCH_ICON}<input type="search" id="${k}n" value="${esc(typed)}" placeholder="${esc(ph)}" autocomplete="off"
+          ${tipAttr("A name (any name the player used). Pick a player from the list to search that one account.")}></label>`}
+      <button class="fb-char${c >= 0 ? " on" : ""}" id="${charId}" data-value="${c}" data-any="Any character"${tipAttr(c >= 0 ? charName(c) + "\nClick: another character" : "Any character\nClick: pick one")} aria-label="${c >= 0 ? esc(charName(c)) : "Any character"}">
+        <span class="fb-ci">${c >= 0 ? spr(c, "ic16 hat" + (k === "rp" ? " flip" : "")) : ANY_CHAR}</span><span class="fb-cn">${c >= 0 ? esc(charName(c)) : "Any"}</span></button></div>`;
   view().innerHTML = `
-    <div class="panelbox">
-      <div class="fields">
-        <div class="field"><span class="cap small">PLAYER</span>${f.player
-          ? who(f.player, f.pname && f.pname !== f.player ? f.pname : "", "rpx", "Steam ID " + f.player)
-          : `<input type="search" id="rpn" value="${esc(f.name)}" placeholder="Any player" style="width:220px">`}</div>
-        <div class="field"><span class="cap small">CHARACTER</span>${charPick("rpc", f.character, "Any character", 11.3)}</div>
-        <div class="field blank"><span class="cap small">.</span><span class="vs-txt">vs</span></div>
-        <div class="field"><span class="cap small">OPPONENT</span>${f.opponent ? who(f.opponent, f.oname, "rox", "Steam ID " + f.opponent)
-          : `<input type="search" id="ron" value="${esc(f.opponent_name)}" placeholder="Any player" style="width:220px">`}</div>
-        <div class="field"><span class="cap small">CHARACTER</span>${charPick("roc", f.opponent_character, "Any character", 11.3)}</div>
-        <div class="field blank"><span class="cap small">.</span><button class="btn" id="rfb" style="${extra ? "color:var(--accent-hover)" : ""}">
-          <svg viewBox="0 0 14 14" width="14" height="14"><path d="M0 1h14L8.5 7.5V13l-3-1.5V7.5z" fill="currentColor"/></svg>Filters${extra ? ` (${extra})` : ""}</button></div>
-        <div class="field blank"><span class="cap small">.</span><a class="btn ghost" href="#/replays">Clear</a></div>
-        <div class="field blank"><span class="cap small">.</span><button class="btn primary" id="rgo" style="width:130px">Search</button></div>
-        <div class="field" style="margin-left:auto"><span class="cap small">SORT BY</span><select id="rsort" style="width:290px">
-          ${[["uploaded", "Newest first (by upload time)"], ["newest", "Newest first (by play time)"], ["oldest", "Oldest first (by play time)"]].map(([v, t]) => `<option value="${v}"${f.sort === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+    <div class="fbar">
+      <div class="fb-row">
+        ${side("rp", f.player, f.pname && f.pname !== f.player ? f.pname : "", f.name, "rpc", f.character, "Player")}
+        <span class="fb-vs">vs</span>
+        ${side("ro", f.opponent, f.oname, f.opponent_name, "roc", f.opponent_character, "Opponent")}
+        <div class="fb-acts">
+          <button class="btn fb-more${chips.length ? " on" : ""}" id="rfb"${tipAttr("Winner, ranks, dates, stage, online or local, rules, controls, uploader")}>${FUNNEL}<span class="fb-ml">More filters</span>${chips.length ? `<span class="fb-n">${chips.length}</span>` : ""}</button>
+          <label class="fb-sort"${tipAttr("The order of the list")}><span>Sort</span><select id="rsort">${SORTS.map(([v, t, tip]) => `<option value="${v}"${f.sort === v ? " selected" : ""} title="${esc(tip)}">${t}</option>`).join("")}</select></label>
+          <button class="btn primary fb-go" id="rgo">Search</button>
+        </div>
       </div>
+      ${any ? `<div class="fb-chips">${chips.map(([t, ch, col], i) => `<button class="fb-chip" data-i="${i}"${tipAttr("Click: remove this filter")}${col ? ` style="--chip:${col}"` : ""}>${esc(t)}<span>&times;</span></button>`).join("")}
+        <a class="fb-clear" href="#/replays">Clear all</a></div>` : ""}
     </div>
     <div id="rrows" style="margin-top:12px"><div class="centre"><span class="soft loading">Asking the online database</span></div></div>
     <div class="footbar"><span id="rcount"></span><span class="pager" id="rpager"></span></div>`;
-  $("#rfb").addEventListener("click", () => {
-    if (openPop) { closePops(); return; }
-    const pop = document.createElement("div");
-    pop.className = "pop";
-    pop.style.padding = "16px 18px";
-    pop.innerHTML = `<div class="field"><span class="cap small">WINNER</span><select id="fw" style="width:240px">
-        <option value="">Either side</option><option value="win"${f.winner === "win" ? " selected" : ""}>${esc(f.character >= 0 ? charName(f.character) : "Left side")}</option>
-        <option value="loss"${f.winner === "loss" ? " selected" : ""}>${esc(f.opponent_character >= 0 ? charName(f.opponent_character) : "Right side")}</option></select></div>
-      <div class="field" style="margin-top:10px"><span class="cap small">RANK OF ${esc(leftName.toUpperCase())}, AT LEAST</span>${rankPick("fl1", f.min_level, "Any rank", 16)}</div>
-      <div class="field" style="margin-top:10px"><span class="cap small">RANK OF ${esc(rightName.toUpperCase())}, AT LEAST</span>${rankPick("fl2", f.opponent_min_level, "Any rank", 16)}</div>
-      <div class="field" style="margin-top:10px"><span class="cap small">PLAYED BETWEEN</span><span style="display:flex;gap:6px">
-        <input type="text" id="fd1" placeholder="YYYY-MM-DD" value="${esc(f.from)}" style="width:117px"><input type="text" id="fd2" placeholder="YYYY-MM-DD" value="${esc(f.to)}" style="width:117px"></span>
-        <span class="faint" id="fdbad" hidden>Dates as 2026-11-16.</span></div>
-      <div class="field" style="margin-top:10px"><span class="cap small">STAGE</span><select id="fst" style="width:240px">
-        <option value="">Any stage</option>${Object.entries(GAME.stages).sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => `<option value="${id}"${f.stage === +id ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-      <div class="field" style="margin-top:10px"><span class="cap small">PLAYED</span><select id="fnp" style="width:240px">
-        <option value="">Online or on one PC</option><option value="1"${f.netplay === "1" ? " selected" : ""}>Online</option><option value="0"${f.netplay === "0" ? " selected" : ""}>On one PC (local versus)</option></select></div>`;
-    document.body.appendChild(pop);
-    placePop(pop, $("#rfb"));
-    openPop = pop;
-    $("#fw").addEventListener("change", e => set({ winner: e.target.value }));
-    $("#fst").addEventListener("change", e => set({ stage: e.target.value }));
-    $("#fnp").addEventListener("change", e => set({ netplay: e.target.value }));
-    bindRankPick("fl1", v => set({ min_level: v || "" }));
-    bindRankPick("fl2", v => set({ opponent_min_level: v || "" }));
-    const dateOk = v => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
-    ["fd1", "fd2"].forEach(i => $("#" + i).addEventListener("keydown", e => {
-      if (e.key !== "Enter") return;
-      const a = $("#fd1").value.trim(), b = $("#fd2").value.trim();
-      if (!dateOk(a) || !dateOk(b)) { $("#fdbad").hidden = false; return; }
-      set({ from: a, to: b });
-    }));
-  });
+  view().querySelectorAll(".fb-chip").forEach(b => b.addEventListener("click", () => set(chips[+b.dataset.i][1])));
+  $("#rfb").addEventListener("click", () => openMoreFilters(f, set));
   const run = () => set({ name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name });
   $("#rgo").addEventListener("click", run);
-  if ($("#rpn")) $("#rpn").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
-  if ($("#ron")) $("#ron").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+  [["rpn", "player", "pname", "name"], ["ron", "opponent", "oname", "opponent_name"]].forEach(([id, key, nameKey, typedKey]) => {
+    const box = $("#" + id);
+    if (box) bindPlayerSuggest(box, run, pl => set({ [key]: pl.steamid64, [nameKey]: pl.name, [typedKey]: "" }));
+  });
   if ($("#rpx")) $("#rpx").addEventListener("click", () => set({ player: "", pname: "" }));
   if ($("#rox")) $("#rox").addEventListener("click", () => set({ opponent: "", oname: "" }));
   // a link without the name (or an old one): the name from the database, then Steam's full one
@@ -1294,7 +1407,7 @@ async function pageReplays(p) {
       try { const pl = await api("/api/v2/players/" + encodeURIComponent(id)); if (el.isConnected) el.innerHTML = pname(pl.name, id); }
       catch (e) { if (el.isConnected) el.textContent = id; return; }
     }
-    steamApply(el.parentElement); steamFill(el.parentElement);
+    if (el.isConnected) { steamApply(el.parentElement); steamFill(el.parentElement); }
   });
   bindCharPick("rpc", c => set({ character: c >= 0 ? c : "" }));
   bindCharPick("roc", c => set({ opponent_character: c >= 0 ? c : "" }));
@@ -1311,25 +1424,147 @@ async function pageReplays(p) {
   if (f.opponent_min_level) q.opponent_min_level = f.opponent_min_level;
   if (f.from) q.from = f.from;
   if (f.to) q.to = f.to + " 23:59:59";
+  if (f.uploaded_from) q.uploaded_from = f.uploaded_from;
+  if (f.uploaded_to) q.uploaded_to = f.uploaded_to + " 23:59:59";
   if (f.stage >= 0) q.stage = f.stage;
   if (f.netplay) q.netplay = f.netplay;
+  if (f.rounds >= 0) q.rounds_to_win = f.rounds;
+  if (f.round_time >= 0) q.round_time = f.round_time;
+  if (f.stylish) q.stylish = f.stylish;
+  if (f.recorder.length >= 2) q.recorder_name = f.recorder;
   q.sort = f.sort;
+  // "Who won" needs a side: with nobody searched, the left side is the first player of the replay
+  if (q.result && !(q.player || q.name || q.character != null || q.opponent || q.opponent_name || q.opponent_character != null)) { q.winner = q.result === "win" ? 1 : 2; delete q.result; }
   try {
     const d = await api("/api/v2/replays" + qs(q));
+    if (!current(tok) || !$("#rrows")) return;
     const reps = d.replays || [];
     $("#rrows").innerHTML = reps.length ? reps.map(r => replayRow(r, f.sort === "uploaded")).join("") : '<div class="centre">No replay matches these filters.</div>';
     steamFill($("#rrows"));
     const total = d.count || 0, capped = d.count_capped;
     const pages = Math.max(1, Math.ceil(Math.min(total, 10000) / LIMIT));
     $("#rcount").textContent = reps.length ? `Replays ${Num(f.page * LIMIT + 1)}-${Num(f.page * LIMIT + reps.length)} of ${capped ? "10,000+" : Num(total)}` : "No replays found";
-    const pg = n => go("/replays", { ...state(), page: n || "" });
+    const pg = n => go("/replays", { ...replayState(f), page: n || "" });
     $("#rpager").innerHTML = `<button class="btn" id="pf"${f.page ? "" : " disabled"}>First</button><button class="btn" id="pb"${f.page ? "" : " disabled"}>&lt; Back</button>
       <span>Page</span><input type="text" id="pn" value="${f.page + 1}"${tipAttr("Type a page and press Enter")}><span${capped ? tipAttr("More than 10,000 replays match: the first 10,000 can be paged through. Add a filter to narrow it down.") : ""}>of ${pages}${capped ? "+" : ""}</span>
       <button class="btn" id="px"${f.page + 1 < pages ? "" : " disabled"}>Next &gt;</button><button class="btn" id="pl"${f.page + 1 < pages ? "" : " disabled"}>Last</button>`;
     $("#pf").onclick = () => pg(0); $("#pb").onclick = () => pg(f.page - 1);
     $("#px").onclick = () => pg(f.page + 1); $("#pl").onclick = () => pg(pages - 1);
     $("#pn").addEventListener("keydown", e => { if (e.key === "Enter") pg(Math.max(0, Math.min(pages - 1, (+e.target.value || 1) - 1))); });
-  } catch (e) { $("#rrows").innerHTML = failHtml(e); }
+  } catch (e) { if (current(tok)) put("#rrows", failHtml(e)); }
+}
+
+// A name box that suggests players as it is typed (/api/v2/players?q=): pick one to search that
+// account; Enter searches the typed name (any account that used it).
+function bindPlayerSuggest(box, onEnter, onPick) {
+  let t = 0, seq = 0, pop = null, list = [], at = -1;
+  const close = () => { if (pop) { pop.remove(); if (openPop === pop) openPop = null; pop = null; } at = -1; };
+  const show = () => {
+    close();
+    if (!list.length || document.activeElement !== box) return;
+    pop = document.createElement("div");
+    pop.className = "pop sugg";
+    pop.innerHTML = list.map((pl, i) => `<button data-i="${i}" class="${i === at ? "on" : ""}">${avatar(pl.name, 1.7, pl.steamid64)}
+      <span class="sn"><span class="ell">${pname(pl.name, pl.steamid64)}</span><span class="faint ell">${Num(pl.replays)} replays${(pl.names || []).length > 1 ? " · also " + esc(pl.names.filter(n => n !== pl.name).slice(0, 2).join(", ")) : ""}</span></span>
+      <span class="sc">${Object.entries(pl.characters || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c]) => spr(+c, "ic16")).join("")}</span></button>`).join("");
+    document.body.appendChild(pop);
+    placePop(pop, box.closest(".fb-who") || box);
+    pop.style.minWidth = Math.max(300, (box.closest(".fb-who") || box).offsetWidth) + "px";
+    openPop = pop;
+    pop.addEventListener("mousedown", e => {
+      const b = e.target.closest("[data-i]");
+      if (!b) return;
+      e.preventDefault();
+      const pl = list[+b.dataset.i];
+      close();
+      onPick(pl);
+    });
+    steamApply(pop); steamFill(pop);
+  };
+  box.addEventListener("input", () => {
+    clearTimeout(t);
+    const v = box.value.trim();
+    if (v.length < 2) { list = []; close(); return; }
+    t = setTimeout(async () => {
+      const mine = ++seq;
+      try {
+        const d = await api("/api/v2/players" + qs({ q: v, limit: 8 }));
+        if (mine !== seq) return;
+        steamSeed(d.steam);
+        list = d.players || [];
+        at = -1;
+        show();
+      } catch (e) { /* suggestions only */ }
+    }, 220);
+  });
+  box.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!list.length) return;
+      e.preventDefault();
+      at = (at + (e.key === "ArrowDown" ? 1 : list.length - 1) + 1) % (list.length + 1) - 1;
+      if (at < -1) at = list.length - 1;
+      if (pop) pop.querySelectorAll("[data-i]").forEach(b => b.classList.toggle("on", +b.dataset.i === at));
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (at >= 0 && list[at]) { const pl = list[at]; close(); onPick(pl); }
+    else { close(); onEnter(); }
+  });
+  box.addEventListener("blur", () => setTimeout(close, 150));
+  box.addEventListener("focus", () => { if (list.length) show(); });
+}
+
+// "More filters": every other filter, in two columns, edited as a draft; Apply (or Enter) searches.
+function openMoreFilters(f, set) {
+  if (openPop && openPop.classList.contains("morepop")) { closePops(); return; }
+  closePops();
+  const left = f.character >= 0 ? charName(f.character) : f.pname || f.name || "the left side";
+  const right = f.opponent_character >= 0 ? charName(f.opponent_character) : f.oname || f.opponent_name || "the right side";
+  const sel = (id, opts, cur) => `<select id="${id}">${opts.map(([v, t]) => `<option value="${v}"${String(cur) === String(v) ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  const field = (cap, html, wide) => `<div class="field${wide ? " wide" : ""}"><span class="cap small">${esc(cap)}</span>${html}</div>`;
+  const pop = document.createElement("div");
+  pop.className = "pop morepop";
+  pop.innerHTML = `<div class="mf-grid">
+      ${field("WINNER", sel("mfw", [["", "Either side"], ["win", left], ["loss", right]], f.winner))}
+      ${field("PLAYED", sel("mfn", [["", "Online or on one PC"], ["1", "Online"], ["0", "On one PC (local versus)"]], f.netplay))}
+      ${field(`RANK OF ${left.toUpperCase()}, AT LEAST`, rankPick("mfl1", f.min_level, "Any rank", 100))}
+      ${field(`RANK OF ${right.toUpperCase()}, AT LEAST`, rankPick("mfl2", f.opponent_min_level, "Any rank", 100))}
+      ${field("PLAYED BETWEEN", `<span class="mf-dates"><input type="date" id="mfd1" value="${esc(f.from)}"><span class="faint">-</span><input type="date" id="mfd2" value="${esc(f.to)}"></span>`)}
+      ${field("UPLOADED BETWEEN", `<span class="mf-dates"><input type="date" id="mfu1" value="${esc(f.uploaded_from)}"><span class="faint">-</span><input type="date" id="mfu2" value="${esc(f.uploaded_to)}"></span>`)}
+      ${field("STAGE", sel("mfs", [["", "Any stage"], ...Object.entries(GAME.stages).sort((a, b) => a[1].localeCompare(b[1]))], f.stage >= 0 ? f.stage : ""))}
+      ${field(`CONTROLS OF ${left.toUpperCase()}`, sel("mfy", [["", "Stylish or Technical"], ["1", "Stylish"], ["0", "Technical"]], f.stylish))}
+      ${field("ROUNDS", sel("mfr", [["", "Any"], ...ROUNDS], f.rounds >= 0 ? f.rounds : ""))}
+      ${field("ROUND TIMER", sel("mft", [["", "Any"], ...ROUND_TIMES], f.round_time >= 0 ? f.round_time : ""))}
+      ${field("UPLOADED BY", `<input type="search" id="mfu" value="${esc(f.recorder)}" placeholder="Anyone (a name)" autocomplete="off">`, true)}
+    </div>
+    <div class="mf-foot"><button class="btn ghost" id="mfreset">Reset these</button><span class="faint mf-note">Rare rules (custom timer, first to 1) can take a moment.</span>
+      <button class="btn primary" id="mfgo">Apply</button></div>`;
+  document.body.appendChild(pop);
+  const btn = $("#rfb"), r = btn.getBoundingClientRect();
+  pop.style.top = (r.bottom + scrollY + 6) + "px";
+  pop.style.left = Math.max(8, Math.min(r.right + scrollX - pop.offsetWidth, scrollX + innerWidth - pop.offsetWidth - 8)) + "px";
+  openPop = pop;
+  btn.classList.add("open");
+  const lv = { a: f.min_level, b: f.opponent_min_level };
+  const showRank = (id, v) => { const b = $("#" + id); b.dataset.value = v; b.value = v ? rankName(v) : ""; b.style.color = v ? rankColour(v) : ""; };
+  bindRankPick("mfl1", v => { lv.a = v; showRank("mfl1", v); });
+  bindRankPick("mfl2", v => { lv.b = v; showRank("mfl2", v); });
+  const val = id => $("#" + id).value.trim();
+  const apply = () => {
+    const ok = ["mfd1", "mfd2", "mfu1", "mfu2"].every(id => !val(id) || isDate(val(id)));
+    if (!ok) return;
+    closePops();
+    set({ winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
+      uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") });
+  };
+  $("#mfgo").addEventListener("click", apply);
+  $("#mfreset").addEventListener("click", () => {
+    pop.querySelectorAll("select").forEach(s => { s.value = ""; });
+    pop.querySelectorAll('input[type="date"], #mfu').forEach(i => { i.value = ""; });
+    lv.a = lv.b = 0; showRank("mfl1", 0); showRank("mfl2", 0);
+  });
+  pop.addEventListener("keydown", e => { if (e.key === "Enter" && !e.target.classList.contains("rankbox")) { e.preventDefault(); apply(); } });
 }
 
 // Match times: datetime_ is UTC once the server knows the recorder's offset (recorder_tz); with it
@@ -1416,6 +1651,7 @@ function replayRow(r, byUpload) {
 // =============================================================================================
 // Router
 async function render() {
+  const tok = ++renderSeq;
   const { parts, params } = route();
   const tab = parts[0] === "player" ? "players" : (parts[0] || "overview");
   document.querySelectorAll("#tabs a").forEach(a => a.classList.toggle("on", a.dataset.tab === tab));
@@ -1429,7 +1665,11 @@ async function render() {
     else if (parts[0] === "player" && parts[1]) await pagePlayer(parts[1], params);
     else if (parts[0] === "replays") await pageReplays(params);
     else view().innerHTML = '<div class="centre">Nothing here. <a href="#/">Back to the overview</a></div>';
-  } catch (e) { view().innerHTML = failHtml(e); }
+  } catch (e) {
+    // only the current render says it failed (a stale one's error is about a page gone by now)
+    if (current(tok)) view().innerHTML = failHtml(e);
+    else console.warn("stale render", e);
+  }
 }
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); render(); });
 render();

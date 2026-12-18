@@ -663,28 +663,44 @@ function windowBack(d, th, x0, y0, x1, y1, seed, t, scale, fx, opt = {}) {
 }
 
 // Seasonal::WindowFront: the roof decoration along the top edge and the corner hat.
-// cornerX: where the corner hat goes (the page's edge is the screen's, so it sits a little in).
+// cornerX: where the corner hat goes (the page's edge is the screen's, so it sits a little in);
+// false: no corner hat (the page: the logo wears it instead, logoHat).
 function windowFront(d, th, x0, y0, x1, seed, t, scale, cornerX) {
   const l = makeLights(x0 + 2 * scale, x1 - 2 * scale, y0 - 0.5 * scale, seed, scale);
-  const cx = cornerX == null ? x0 + 9 * scale : cornerX, cy = y0 + 1 * scale;
+  const corner = cornerX !== false;
+  const cx = cornerX == null || cornerX === false ? x0 + 9 * scale : cornerX, cy = y0 + 1 * scale;
   if (th === "easter") {
     drawRoofGrass(d, x0, x1, y0, seed, scale);
-    drawBunnyEars(d, cx + 2 * scale, cy, 18 * scale, -0.30);
+    if (corner) drawBunnyEars(d, cx + 2 * scale, cy, 18 * scale, -0.30);
   } else if (th === "anniversary") {
     drawLightWire(d, l, C(235, 235, 245));
     drawPennants(d, l, t);
-    drawPartyHat(d, cx, cy, 17 * scale, -0.40);
+    if (corner) drawPartyHat(d, cx, cy, 17 * scale, -0.40);
   } else if (th === "halloween") {
     drawLightWire(d, l, C(40, 25, 50));
     drawPumpkinBulbs(d, l, t);
-    drawWitchHat(d, cx + 2 * scale, cy, 22 * scale, -0.35);
+    if (corner) drawWitchHat(d, cx + 2 * scale, cy, 22 * scale, -0.35);
   } else {
     drawLightWire(d, l, C(28, 70, 40));
     drawRoofSnow(d, x0, x1, y0, seed, scale);
     drawLightBulbs(d, l, th === "newyear", t);
+    if (!corner) return;
     if (th === "newyear") drawPartyHat(d, cx, cy, 17 * scale, -0.40);
     else drawSantaHat(d, cx, cy, 24 * scale, -0.40);
   }
+}
+
+// The header's BlazBlue Centralfiction logo wears the look's head piece (instead of the page's
+// corner, where the mod's windows have it): a big one on the logo's circle, top middle. The spot
+// is in the logo picture's own pixels (logo.png, 341 x 192: the circle's top at 170, 0, about
+// 65 px round), the same numbers as the mod's ReplayBrowserWindow::DrawHeader.
+const LOGO_W = 341, LOGO_BRIM = [171, 17], LOGO_HAT_W = 104, LOGO_TILT = -0.22;
+function logoHat(d, th, x, y, k) {
+  const bx = x + LOGO_BRIM[0] * k, by = y + LOGO_BRIM[1] * k, w = LOGO_HAT_W * k;
+  if (th === "easter") drawBunnyEars(d, bx, by, w * 0.7, LOGO_TILT, true);
+  else if (th === "anniversary" || th === "newyear") drawPartyHat(d, bx, by, w * 0.52, LOGO_TILT);
+  else if (th === "halloween") drawWitchHat(d, bx, by, w * 1.05, LOGO_TILT, true);
+  else drawSantaHat(d, bx, by, w, LOGO_TILT, true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -722,7 +738,7 @@ function frame() {
   }
   if (roof) {
     const d = sizeCanvas(roof, W, ROOF_H);
-    windowFront(d, look, 0, ROOF_EDGE, W, SEED, t, SCALE, 28);
+    windowFront(d, look, 0, ROOF_EDGE, W, SEED, t, SCALE, false);
   }
   if (centre && centre.isConnected && centre.offsetParent) {
     const cw = centre.clientWidth, ch = centre.clientHeight;
@@ -795,24 +811,34 @@ function hatFor(th, c) {
 }
 
 // PlaceOnSprite: no head piece when it would come out under 5 px wide, in screen pixels as in the
-// mod (so the small list icons stay bare there and here).
+// mod (so the small list icons stay bare there and here). A sprite with the class "hat" (the
+// overview's tables: rivalries, Stylish) always wears one, at least HAT_MIN px wide (the mod's
+// HatOnSprite minWidth), grown around its brim so it still sits on the head.
+const HAT_MIN = 8;
+const hatPx = (c, artH) => HATS[c][2] * 200 / SPRITES[c][1] * artH;
 function hatFits(c, artH) {
-  return HATS[c][2] * 200 / SPRITES[c][1] * artH * (window.devicePixelRatio || 1) >= 5;
+  return hatPx(c, artH) * (window.devicePixelRatio || 1) >= 5;
 }
 function dressSprite(el) {
   if (!el) return;
   const c = +el.dataset.c, art = el.querySelector(".art") || el;
   let hat = art.querySelector(":scope > .th-hat");
-  const artH = art.clientHeight;
-  if (!look || !(c >= 0 && c < HATS.length) || !SPRITES[c] || (artH && !hatFits(c, artH))) { if (hat) hat.remove(); return; }
+  const artH = art.clientHeight, force = el.classList.contains("hat");
+  if (!look || !(c >= 0 && c < HATS.length) || !SPRITES[c] || (artH && !force && !hatFits(c, artH))) { if (hat) hat.remove(); return; }
   if (!artH) return;   // not laid out yet: the ResizeObserver comes back when it is
-  const want = look + ":" + c;
+  const grow = force ? Math.max(1, HAT_MIN / hatPx(c, artH)) : 1;
+  const want = look + ":" + c + ":" + grow.toFixed(2);
   if (hat && hat.dataset.k === want) return;
   if (!hat) { hat = document.createElement("i"); hat.className = "th-hat"; hat.setAttribute("aria-hidden", "true"); art.appendChild(hat); }
   hat.dataset.k = want;
   hatFor(look, c).then(h => {
     if (hat.dataset.k !== want) return;
-    hat.style.cssText = `left:${h.l.toFixed(3)}%;top:${h.t.toFixed(3)}%;width:${h.w.toFixed(3)}%;height:${h.h.toFixed(3)}%;background-image:url(${h.url})`;
+    let { l, t, w, h: hh } = h;
+    if (grow > 1) {   // the brim's spot stays put; the head piece grows around it
+      const bx = (HATS[c][0] * 160 - CUT[c][0]) / SPRITES[c][0] * 100, by = (HATS[c][1] * 200 - CUT[c][1]) / SPRITES[c][1] * 100;
+      l = bx + (l - bx) * grow; t = by + (t - by) * grow; w *= grow; hh *= grow;
+    }
+    hat.style.cssText = `left:${l.toFixed(3)}%;top:${t.toFixed(3)}%;width:${w.toFixed(3)}%;height:${hh.toFixed(3)}%;background-image:url(${h.url})`;
   });
 }
 const sprObserver = "ResizeObserver" in window ? new ResizeObserver(es => es.forEach(e => dressSprite(e.target.closest(".spr")))) : null;
@@ -876,9 +902,30 @@ function openPicker(btn) {
   });
 }
 
+let logoCanvas = null;
+function drawLogo() {
+  const img = document.querySelector(".head .brand .logo");
+  if (!look || !img || !img.complete || !img.naturalWidth || !img.offsetWidth) { if (logoCanvas) logoCanvas.hidden = true; return; }
+  if (!logoCanvas) {
+    logoCanvas = document.createElement("canvas");
+    logoCanvas.className = "th-logohat";
+    logoCanvas.setAttribute("aria-hidden", "true");
+    img.parentNode.appendChild(logoCanvas);
+  }
+  const lw = img.offsetWidth, lh = img.offsetHeight, k = lw / LOGO_W, pad = Math.ceil(lw * 0.35);
+  const W = lw + 2 * pad, H = lh + pad;
+  logoCanvas.hidden = false;
+  logoCanvas.style.left = (img.offsetLeft - pad) + "px";
+  logoCanvas.style.top = (img.offsetTop - pad) + "px";
+  logoCanvas.style.width = W + "px";
+  const d = sizeCanvas(logoCanvas, W, H);
+  logoHat(d, look, pad, pad, k);
+}
+
 function refresh() {
   applyAttributes();
   if (look) { avatarHat(look); setUp(); } else tearDown();
+  drawLogo();
   dressAll();
   if (raf) { cancelAnimationFrame(raf); raf = 0; }
   frame();
@@ -1029,7 +1076,9 @@ function start() {
     if (!look) return;
     for (const m of list) m.addedNodes.forEach(n => { if (n.nodeType === 1) dressAll(n); });
   }).observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("resize", () => dressAll());   // devicePixelRatio (zoom) moves the 5 px line
+  window.addEventListener("resize", () => { dressAll(); drawLogo(); });   // devicePixelRatio (zoom) moves the 5 px line
+  const logo = document.querySelector(".head .brand .logo");
+  if (logo && !logo.complete) logo.addEventListener("load", drawLogo);
   refresh();
   armGreeting();
   devPanel();
