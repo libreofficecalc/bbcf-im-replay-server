@@ -491,7 +491,7 @@ async function drawRivalries() {
     $("#rivList").innerHTML = loadingHtml;
   }
   const list = $("#rivList"), seq = ++rivSeq;
-  const tpl = "2.9em minmax(0,1fr) 8.5em minmax(0,1fr) 4.2em 7.6em", gap = "10px";
+  const tpl = "3.6em minmax(0,1fr) 8.5em minmax(0,1fr) 4.2em 7.6em", gap = "10px";
   let d;
   try { d = await api("/api/v2/stats/rivalries" + qs({ limit: riv.limit, q: riv.q, sort: riv.sort, order: riv.desc ? "desc" : "asc" })); }
   catch (e) { if (seq === rivSeq) put(list, failHtml(e)); return; }
