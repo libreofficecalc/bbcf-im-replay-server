@@ -104,8 +104,8 @@ order, the database before the code (the new code reads the new columns and tabl
    `frontend/`.
 2. `migrations/009_replay_header.sql`: the header columns (instant).
 3. `python3 tools/backfill_header.py --dry-run`, then without `--dry-run`: reads every stored
-   file's header into those columns and makes the match times exact (local copy: 30 minutes).
-   It must run before 012, whose fill counts those columns.
+   file's header into those columns (local copy: 30 minutes). It must run before 012, whose fill
+   counts those columns. The match times are a separate step after the code (next section).
 4. `migrations/010_player_profile.sql` (needs 006's `recorder_tz`), then
    `migrations/011_player_rank_days.sql`: the profile's summary tables (a few minutes each).
 5. `migrations/012_rivalries_and_tastes.sql`: rivalries (seconds) and match-setting favourites (one
@@ -122,6 +122,82 @@ Uploads that arrive between step 5 and step 6 are not counted in 012's tables (t
 not know them); running step 5 again after step 6 counts everything (its INSERTs replace the
 counts). Undo: the old code back first, then `undo_013.sql`, `undo_012.sql`, `undo_011.sql`, `undo_010.sql`,
 `undo_009.sql`, in that order.
+
+## Exact match times (after the third stage)
+
+Every replay file stamps the match end twice: in UTC and on the recorder's own clock. Their
+difference is the recorder's exact UTC offset (the mod repo's `docs/Decompilation/ReplayHeader.md`).
+Migration 006 had to estimate that offset from the upload time; on the local copy the estimate was
+wrong for 254,869 (17%: mostly 60 min, summer time, or 15 min, the round-up) and unknown for
+429,593 (29%) of the 1.46 M older replays. The third stage's `app.py` already stores the exact
+time of every new upload; this corrects the stored ones and rebuilds what is counted by match time. Rehearsed on the local copy (1.6 M rows) on 2026-12-18.
+
+When: after the whole third stage (the code of its step 6 must be live, so every replay uploaded
+while the files are read is either read or already exact), and after the second stage's
+`tools/backfill_utc.py` (which fills `datetime_recorder`). Never run `backfill_utc.py --redo`
+afterwards: it would put the estimates back.
+
+1. Back up the time columns and the summaries (seconds to minutes, ~250 MB):
+   ```
+   mkdir -p /root/times-backup && cd /root/times-backup
+   mariadb test_db -e "SELECT filename, datetime_, recorder_tz, datetime_recorder FROM replay_metadata" | gzip -1 > times_columns.tsv.gz
+   mariadb-dump --single-transaction test_db activity_months player_hours player_rank_days player_names players \
+     player_characters player_matchups player_opponents player_rivalries recorder_tz stats_cache | gzip -1 > summaries.sql.gz
+   mariadb-dump test_db recorder_tz > recorder_tz.sql
+   ```
+2. From the app folder, in `tmux` or `screen` (it runs for a while; if it stops, run it again and it
+   goes on where it stopped):
+   ```
+   nice -n 19 ionice -c3 python3 tools/backfill_header.py --times-only --dry-run --limit 20000
+   nice -n 19 ionice -c3 python3 tools/backfill_header.py --times-only
+   ```
+   The dry run prints how many of those rows would move and by how much. The real run first reads
+   every file (only the first 2 KB of each; nothing written to the replay table yet) and keeps a
+   work table `backfill_times`, then corrects the rows that differ, then sets each recorder's
+   offset in `recorder_tz` from their latest match. It never takes a time from a file that is
+   missing, unreadable, fails the header checksum, has two stamps that disagree, does not match
+   the row's recorder clock, or claims a time before 2016 or after its own upload: those rows keep
+   what they have. (Local copy: 315 failed the checksum and 519 had an implausible clock, of 1.6 M;
+   87 rows still have no known zone.)
+   Measured on the local copy: 31 min reading (1.6 M files, ~850/s, a disk image on a hard disk
+   shared with other work), then 10 min writing 684,462 corrected rows (1 min comparing, 2.5 min
+   writing, 5 min building the indexes again). The server read the 1.46 M files for the ranks
+   in ~20 minutes (first stage, step 6), so expect 20-30 minutes for the read, and built the first
+   stage's indexes in ~30 s, so expect a few minutes for the write (plan for 10).
+   **During the write** (the last minutes only) the eleven search indexes that hold `datetime_` are
+   dropped and built again: rewriting the times under them goes about one row per second (days),
+   without them ~3,200 rows/s. Meanwhile (7.5 min on the local copy) the website's player and
+   character searches answer "database error" (they name those indexes); everything else, uploads
+   and downloads keep working. If the script stops in that window, run it again: it finishes the
+   rows and builds the indexes back from `tools/backfill_times_indexes.sql` (written before they
+   are dropped).
+3. Rebuild every summary counted by match time and clear the statistics cache (online;
+   local copy: 7 min with a cold cache, 1 min warm; the longest transaction, `player_rank_days`,
+   holds its table 16 s warm):
+   ```
+   mariadb test_db < tools/rebuild_time_summaries.sql
+   ```
+   It refills `activity_months`, `player_hours` and `player_rank_days`, recomputes the
+   last-played dates (and latest name and rank) in `players`, `player_names`,
+   `player_characters`, `player_matchups`, `player_opponents` and `player_rivalries`, and empties
+   `stats_cache`. Counts in those tables do not change; `player_hours` grows by every match whose
+   zone was unknown before. It also corrects what the second stage's `backfill_utc.py` moved
+   without recounting (the first stage's months and last-played dates).
+4. Check: `SELECT COUNT(*) FROM replay_metadata` and the
+   sum of `activity_months.matches` are equal; a player's profile shows "Play times"; the
+   overview's matches per month add up to the replay count. (Running step 2 again corrects 0 rows,
+   but reads every file again.)
+
+Undo (only the times; the summaries follow from them):
+```
+python3 tools/backfill_header.py --restore /root/times-backup/times_columns.tsv.gz
+mariadb test_db < tools/rebuild_time_summaries.sql
+mariadb test_db < /root/times-backup/recorder_tz.sql
+```
+`--restore` puts `datetime_` and `recorder_tz` back for every row in the backup, the same way
+(indexes dropped for the write), so it takes about as long as the write above. Replays uploaded
+after the backup are not in it and keep their (exact) times. `summaries.sql.gz` is the last resort
+(restoring it instead of rebuilding loses the counts of every upload since the backup).
 
 ## Undo
 
