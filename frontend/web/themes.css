@@ -84,6 +84,7 @@ html[data-theme]:not([data-theme="off"]) .idchip { background: rgba(0, 0, 0, .3)
 html[data-theme]:not([data-theme="off"]) .rbar > b { background: var(--faint); opacity: .7; }
 /* the rank history chart (app.js draws its strokes in the usual colours) */
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(69,143,245)"] { stroke: var(--accent); }
+html[data-theme]:not([data-theme="off"]) .chart [fill="rgb(69,143,245)"] { fill: var(--accent); }
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(51,61,77)"] { stroke: var(--line); }
 html[data-theme]:not([data-theme="off"]) .chart [stroke="rgb(115,128,148)"] { stroke: var(--faint); }
 html[data-theme]:not([data-theme="off"]) .chart [stop-color="rgb(69,143,245)"] { stop-color: var(--accent); }

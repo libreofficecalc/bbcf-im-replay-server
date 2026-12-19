@@ -191,8 +191,11 @@ input::placeholder { color: var(--faint); }
 .vs-txt { color: var(--faint); padding: 0 6px 8px; }
 .rep { position: relative; height: 104px; background: var(--row); border-radius: 10px; margin-bottom: 6px; display: flex; align-items: stretch; }
 .rep:hover { background: var(--row-hover); }
-.rep .match { position: relative; display: grid; grid-template-columns: 1fr 118px 1fr; column-gap: 8px; flex: 0 1 1090px; min-width: 0; padding-left: 14px; }
-.rep .stg { align-self: center; justify-self: center; width: 118px; height: 44px; border-radius: 8px; display: grid; place-items: center;
+.rep .match { position: relative; display: grid; grid-template-columns: 1fr 208px 1fr; column-gap: 8px; flex: 0 1 1150px; min-width: 0; padding-left: 14px; }
+/* the stage as big as the row allows (the stage select art is 8:3), the music under it */
+.rep .mid { align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.rep .mid .mus { max-width: 100%; color: var(--soft); font-size: .84em; }
+.rep .stg { width: 200px; height: 68px; border-radius: 8px; display: grid; place-items: center;
   background: var(--bg) center / cover no-repeat; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08), 0 4px 12px rgba(0, 0, 0, .35); }
 .rep .stg .vs { background: rgba(14, 17, 22, .78); }
 .rep .side { display: flex; align-items: center; gap: 14px; min-width: 0; }
@@ -202,7 +205,7 @@ input::placeholder { color: var(--faint); }
 .rep .who { min-width: 0; }
 .rep .nm { font-size: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; color: var(--text); }
 .rep a.nm:hover { color: var(--accent-hover); }
-.rep .sl { color: var(--soft); margin-top: 6px; white-space: nowrap; }
+.rep .sl { color: var(--soft); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .win { display: inline-block; color: var(--good); background: rgba(92, 209, 133, .18); padding: 2px 7px; border-radius: 5px; font-size: .85em; font-weight: 600; }
 .rep .vs { align-self: center; justify-self: center; color: var(--faint); background: var(--bg); border-radius: 99px; padding: 6px 9px; font-size: .9em; }
 .rep .date { width: 150px; display: flex; flex-direction: column; justify-content: center; margin-left: auto; }
@@ -358,10 +361,20 @@ input::placeholder { color: var(--faint); }
 .subsw { margin: 2px 0 2px; }
 .lrow.on { background: rgba(69, 143, 245, .16); }
 .rank.sm { font-size: .82em; border: 0; padding: 0; }
-.hrow { display: grid; grid-template-columns: 4.2em 6.5em 4.4em minmax(0, 1fr) 7.5em 5.6em; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; margin-bottom: 4px; background: var(--row); }
+/* result | characters | stage | opponent | music and length | when | watch, download (histRow; the
+   mod's Match history has the same columns). The columns that need room leave as the card narrows. */
+#phl { container-type: inline-size; }
+.hrow { display: grid; grid-template-columns: 4.2em 6.2em 6.6em minmax(0, 1fr) minmax(0, 9em) 7em 5.6em; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 8px; margin-bottom: 4px; background: var(--row); }
+.hrow .hx { display: flex; flex-direction: column; min-width: 0; font-size: .88em; }
+.hrow .hx .mus { color: var(--soft); }
+.hrow .hx .sl { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@container (max-width: 640px) {
+  .hrow { grid-template-columns: 4.2em 6.2em 6.6em minmax(0, 1fr) 7em 5.6em; }
+  .hrow .hx { display: none; }
+}
 .hrow .res .sc { display: block; font-weight: 600; letter-spacing: 0; opacity: .8; font-size: .95em; }
 /* the stage of the match, a little picture (stageHtml) */
-.hrow .hs { height: 1.65em; border-radius: 5px; background: var(--bg) center / cover no-repeat; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+.hrow .hs { height: 2.5em; border-radius: 6px; background: var(--bg) center / cover no-repeat; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
 .hrow .hs .vs { display: none; }
 .hrow:hover { background: var(--row-hover); }
 .hrow .res { font-size: .8em; font-weight: 800; text-align: center; padding: 3px 0; border-radius: 5px; letter-spacing: .06em; }
@@ -392,11 +405,17 @@ input::placeholder { color: var(--faint); }
   .hero-rank .rk { font-size: 2.4em; }
   .seg { position: static; margin: 6px 0 2px; align-self: flex-start; }
   .mustack { grid-template-rows: auto auto; }
-  .hrow { grid-template-columns: 3.6em 4.8em minmax(0, 1fr) 2.6em; }
+  .hrow, #phl .hrow { grid-template-columns: 3.6em 4.8em minmax(0, 1fr) 2.6em; }
   .hrow .hs { display: none; }
-  .hrow .hd { display: none; }
+  .hrow .hd, .hrow .hx { display: none; }
   .hrow .ha a + a { display: none; }
 }
+/* the rank chart's zoom buttons (rankChart), at the chart's top right; how many matches are in view when zoomed */
+.rzoom { position: absolute; top: -4px; right: 0; display: flex; align-items: center; gap: 4px; }
+.rzoom .btn { background: var(--field); min-width: 26px; height: 24px; padding: 0 7px; font-size: .85em; line-height: 1; }
+.rzoom [data-z="fit"] { display: none; }
+.rzoom.zoomed [data-z="fit"] { display: inline-flex; }
+.rzoom.zoomed::before { content: attr(data-n); color: var(--faint); font-size: .78em; margin-right: 4px; white-space: nowrap; }
 .rlegend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: .82em; color: var(--faint); margin-top: 6px; }
 .rlegend span { cursor: default; }
 .rlegend i { display: inline-block; width: 18px; height: 0; border-top: 2.5px solid rgb(69, 143, 245); vertical-align: middle; margin-right: 6px; }
@@ -462,8 +481,8 @@ input::placeholder { color: var(--faint); }
 .spr.favart { width: 3.6em; height: 4.6em; margin-top: -1.2em; }
 @media (max-width: 1000px) {
   .favs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rep .match { grid-template-columns: 1fr 76px 1fr; }
-  .rep .stg { width: 76px; height: 30px; }
+  .rep .match { grid-template-columns: 1fr 132px 1fr; }
+  .rep .stg { width: 128px; height: 48px; }
 }
 @media (max-width: 600px) {
   #rivCard .cols, #rivCard .lrow { grid-template-columns: minmax(0, 1fr) 5.4em minmax(0, 1fr) !important; }
@@ -474,8 +493,12 @@ input::placeholder { color: var(--faint); }
   .favs { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
-  .rep .match { grid-template-columns: minmax(0, 1fr) 42px minmax(0, 1fr); column-gap: 4px; }
-  .rep .stg { width: 42px; height: 24px; border-radius: 6px; }
+  /* a phone: the two players side by side, the stage and the music on a line of their own under them */
+  .rep .match { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 6px; padding-left: 10px; }
+  .rep .match > .side:first-child { grid-column: 1; grid-row: 1; }
+  .rep .match > .side.r { grid-column: 2; grid-row: 1; }
+  .rep .mid { grid-column: 1 / -1; grid-row: 2; flex-direction: row; justify-content: center; gap: 10px; margin-top: 4px; }
+  .rep .stg { width: 120px; height: 42px; border-radius: 6px; flex: none; }
   .rep .stg .vs { padding: 2px 5px; font-size: .75em; }
 }
 

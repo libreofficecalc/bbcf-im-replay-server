@@ -1205,21 +1205,34 @@ async function profileHistory(id, pr, sel, cursor, keep) {
   steamApply(list);
   steamFill(list);
 }
+// One match of a profile's history. Same fields as a Replays row (replayRow), from the profile's
+// side: result and rounds, both characters in their colours, the stage, the opponent (character,
+// rank, Stylish), the music and the length (Local when played on one PC), when, watch / download.
+// The mod's Match history (ReplayStatsView DrawMatchHistory) shows the same, in the same order.
 function histRow(r, id) {
   const me = String(r.p1_steamid64) === id ? 1 : 2, them = 3 - me;
   const won = String(r.winner) === String(me - 1);
   const oid = String(r["p" + them + "_steamid64"]), oname = r["p" + them] || "Offline player";
-  const olv = r["p" + them + "_level"];
+  const olv = r["p" + them + "_level"], mlv = r["p" + me + "_level"];
   const w = matchWhen(r);
   const opp = oid === "0" ? `<span class="nm">${esc(oname)}</span>` : `<a class="nm" href="#/player/${esc(oid)}">${pname(oname, oid)}</a>`;
   const rt = roundsText(r, me);
+  const who = s => charName(r["p" + s + "_toon"]) + (r["p" + s + "_color"] != null ? ", " + colourName(r["p" + s + "_color"]) : "");
+  const myTip = [who(me), mlv > 0 ? "Rank: " + rankName(mlv) : "", r["p" + me + "_stylish"] ? "Stylish controls" : ""].filter(Boolean).join("\n");
+  const sty = r["p" + them + "_stylish"] ? ` <span class="tag"${tipAttr("Played with Stylish controls")}>Stylish</span>` : "";
+  const local = r.netplay === 0 ? `<span class="tag"${tipAttr("Played on one PC (local versus)")}>Local</span>` : "";
   return `<div class="hrow ${won ? "w" : "l"}">
-    <span class="res">${won ? "WIN" : "LOSS"}${rt.t ? `<span class="sc"${tipAttr(rt.tip)}>${rt.t.split(" &middot; ")[0]}</span>` : ""}</span>
-    <span class="hm"><span${tipAttr(charName(r["p" + me + "_toon"]) + (r["p" + me + "_color"] != null ? ", " + colourName(r["p" + me + "_color"]) : ""))}>${spr(r["p" + me + "_toon"], "ic2 flip", r["p" + me + "_color"])}</span><span class="vs">vs</span><span${tipAttr(charName(r["p" + them + "_toon"]) + (r["p" + them + "_color"] != null ? ", " + colourName(r["p" + them + "_color"]) : ""))}>${spr(r["p" + them + "_toon"], "ic2", r["p" + them + "_color"])}</span></span>
+    <span class="res">${won ? "WIN" : "LOSS"}${rt.sc ? `<span class="sc"${tipAttr(rt.tip)}>${rt.sc}</span>` : ""}</span>
+    <span class="hm"><span${tipAttr(myTip)}>${spr(r["p" + me + "_toon"], "ic2 flip", r["p" + me + "_color"])}</span><span class="vs">vs</span><span${tipAttr(who(them))}>${spr(r["p" + them + "_toon"], "ic2", r["p" + them + "_color"])}</span></span>
     ${stageHtml(r, "hs")}
-    <span class="ho"><span class="ell">${opp}</span><span class="sl">${esc(charName(r["p" + them + "_toon"]))}${olv ? `  ·  <span style="color:${rankColour(olv)}">${esc(rankName(olv))}</span>` : ""}</span></span>
+    <span class="ho"><span class="ell">${opp}</span><span class="sl ell">${esc(charName(r["p" + them + "_toon"]))}${olv ? `  ·  <span style="color:${rankColour(olv)}">${esc(rankName(olv))}</span>` : ""}${sty}</span></span>
+    <span class="hx">${musicHtml(r)}<span class="sl"${tipAttr(rt.tip)}>${rt.len || ""}${local ? (rt.len ? " &middot; " : "") + local : ""}</span></span>
     <span class="hd"${tipAttr(w.tip)}><span>${esc(w.d)}</span><span class="faint">${esc(w.t)}</span></span>
     <span class="ha"><a class="btn ib sm" href="${playUrl(r.filename)}"${tipAttr(WATCH_TIP)}>${EYE}</a><a class="btn ib sm" href="${downloadUrl(r.filename)}" download${tipAttr(SAVE_TIP)}>${DOWNLOAD}</a></span></div>`;
+}
+// The match's music, with the note: "" when the replay does not say.
+function musicHtml(r) {
+  return r.bgm != null ? `<span class="mus ell"${tipAttr("Music: " + musicName(r.bgm))}><span class="note">&#9835;</span> ${esc(musicName(r.bgm))}</span>` : "";
 }
 
 // Rank over time: one line through every ranked match (/rank_series), oldest to newest. With
@@ -1293,133 +1306,242 @@ async function profileRanks(ctx) {
   addEventListener("resize", onResize);
 }
 
+// Zoom: the wheel (or a pinch) zooms around the pointer, a drag moves along, a double click, "Fit"
+// or Escape shows everything again; the strip under the chart is the whole series with the part
+// shown, which can be dragged or clicked. Down to single matches (about 48 px each), where every
+// match is a dot with its result as a ring. The zoom survives a resize (box.rz).
 function rankChart(box, s, lines, ctx) {
   if (!s.n) { box.innerHTML = `<div class="centre faint" style="min-height:10em">No ranked matches${prof.year ? " in " + prof.year : ctx.sel >= 0 ? " on this character" : ""}</div>`; return; }
-  const W = Math.max(200, box.clientWidth || 600), H = Math.max(160, box.clientHeight || 260), em = 15;
+  const W = Math.max(200, box.clientWidth || 600), H = Math.max(180, box.clientHeight || 280), em = 15;
   const narrow = W < 420;
-  const x0 = (narrow ? 3.4 : 4.5) * em, x1 = W - 10, y0 = 18, y1 = H - 1.7 * em;
-  let lo = 40, hi = 1;
-  for (const v of s.lv) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  lo = Math.max(1, lo - 1); hi = Math.min(40, hi + 1);
-  if (hi - lo < 4) { lo = Math.max(1, hi - 4); hi = Math.min(40, lo + 4); }
+  const brushH = 16;
+  const x0 = (narrow ? 3.4 : 4.5) * em, x1 = W - 10, y0 = 28, y1 = H - 1.7 * em - brushH - 6;   // y0: room for the zoom buttons
+  const yb0 = H - brushH, yb1 = H - 1;
+  const pw = x1 - x0;
+  // the ranks shown: those of every match, or zoomed in, of the matches in view (rankRange)
+  const rankRange = (a, b) => {
+    let l = 40, h = 1;
+    for (let i = a; i <= b; ++i) { const v = s.lv[i]; if (v < l) l = v; if (v > h) h = v; }
+    l = Math.max(1, l - 1); h = Math.min(40, h + 1);
+    if (h - l < 4) { l = Math.max(1, h - 4); h = Math.min(40, l + 4); }
+    return [l, h];
+  };
+  const [loAll, hiAll] = rankRange(0, s.n - 1);
+  let lo = loAll, hi = hiAll;
   const Y = r => y1 - (r - lo) / Math.max(1, hi - lo) * (y1 - y0);
   // x: the match number, with a fixed narrow break for each stretch of time off
-  const gaps = [];
-  for (let i = 1; i < s.n; ++i) if (s.t[i] - s.t[i - 1] > RANK_GAP) gaps.push(i);
-  const gapPx = gaps.length ? Math.min(16, 0.22 * (x1 - x0) / gaps.length) : 0;
-  const unit = s.n > 1 ? (x1 - x0 - gaps.length * gapPx) / (s.n - 1) : 0;
-  const X = new Float64Array(s.n);
-  for (let i = 0, g = 0; i < s.n; ++i) { while (g < gaps.length && gaps[g] <= i) ++g; X[i] = s.n > 1 ? x0 + i * unit + g * gapPx : (x0 + x1) / 2; }
-  let svg = `<defs><linearGradient id="rgrad" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${Y(1)}" y2="${Y(40)}">`;
-  for (const [a, b] of [[1, 19], [20, 29], [30, 35], [36, 40]]) {
-    const f = r => Math.max(0, Math.min(1, (r - 1) / 39)).toFixed(4);
-    svg += `<stop offset="${f(a - 0.5)}" stop-color="${rankColour(a)}"/><stop offset="${f(b + 0.5)}" stop-color="${rankColour(a)}"/>`;
-  }
-  svg += `</linearGradient><linearGradient id="rfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="rgb(69,143,245)" stop-opacity=".22"/><stop offset="1" stop-color="rgb(69,143,245)" stop-opacity="0"/></linearGradient></defs>`;
-  // rank guides: every named rank and every 5 levels, a label where there is room
-  let lastY = -1e9;
-  const step = hi - lo > 20 ? 5 : hi - lo > 10 ? 2 : 1;
-  for (let r = hi; r >= lo; --r) {
-    if (!(r >= 36 || r % step === 0)) continue;
-    const y = Y(r);
-    svg += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="rgb(51,61,77)" stroke-opacity=".55"/>`;
-    if (y - lastY >= 0.95 * em) { svg += `<text x="0" y="${y + 4}" font-size="${0.78 * em}" fill="${rankColour(r)}">${esc(rankName(r))}</text>`; lastY = y; }
-  }
-  // time off: a dashed band with how long it was (when it fits)
-  for (const i of gaps) {
-    const a = X[i - 1] + unit / 2, b = X[i] - unit / 2, m = (a + b) / 2;
-    svg += `<rect x="${a + 1}" y="${y0}" width="${Math.max(1, b - a - 2)}" height="${y1 - y0}" fill="rgb(115,128,148)" fill-opacity=".07"/>`;
-    svg += `<line x1="${m}" x2="${m}" y1="${y0}" y2="${y1}" stroke="rgb(115,128,148)" stroke-opacity=".45" stroke-dasharray="2 3"/>`;
-  }
-  // date ticks: months, or every 2/3/6/12 months when they would crowd
-  const ticks = [];
-  { let prevKey = -1;
-    for (let i = 0; i < s.n; ++i) { const d = new Date(s.t[i] * 1000), k = d.getFullYear() * 12 + d.getMonth(); if (k !== prevKey) { ticks.push({ i, k, y: d.getFullYear(), m: d.getMonth() }); prevKey = k; } } }
-  // the most telling month first (January, July, the quarters, the rest), each where it has room
-  const tickW = (narrow ? 3.6 : 4.4) * em, placed = [];
-  const prio = tk => tk.m === 0 ? 0 : tk.m === 6 ? 1 : tk.m % 3 === 0 ? 2 : 3;
-  for (let p = 0; p < 4; ++p)
-    for (const tk of ticks) if (prio(tk) === p && placed.every(o => Math.abs(X[o.i] - X[tk.i]) >= tickW)) placed.push(tk);
-  placed.sort((a, b) => a.i - b.i);
-  placed.forEach((tk, k) => {
-    const lbl = tk.m === 0 || k === 0 ? `${MONTHS[tk.m]} ${tk.y}` : MONTHS[tk.m];
-    svg += `<line x1="${X[tk.i]}" x2="${X[tk.i]}" y1="${y1}" y2="${y1 + 4}" stroke="rgb(115,128,148)"/>`;
-    svg += `<text x="${X[tk.i]}" y="${y1 + 1.15 * em}" text-anchor="${X[tk.i] < x0 + 2 * em ? "start" : "middle"}" font-size="${0.75 * em}" fill="rgb(115,128,148)">${lbl}</text>`;
-  });
-  svg += `<line x1="${x0}" x2="${x1}" y1="${y1}" y2="${y1}" stroke="rgb(51,61,77)"/>`;
-  // the lines, per pixel column; broken at time off (a faint dash carries the rank across)
+  const gaps = [], G = new Int32Array(s.n);
+  for (let i = 1; i < s.n; ++i) { if (s.t[i] - s.t[i - 1] > RANK_GAP) gaps.push(i); G[i] = gaps.length; }
   const single = lines.length === 1;
   const chOf = i => s.ch ? s.ch[i] : ctx.sel;
-  let fill = "", ln = "", marks = "";
-  for (let li = lines.length - 1; li >= 0; --li) {
-    const L = lines[li];
-    let d = "", col = -1, cf = 0, cmin = 0, cmax = 0, clast = 0, prevT = null, best = 0, started = false, bridge = "";
-    let areaStart = null;
-    const flush = () => {
-      if (col < 0) return;
-      if (!started) { d += `M${col} ${Y(cf).toFixed(1)}`; started = true; if (areaStart == null) areaStart = col; }
-      else d += `H${col}V${Y(cf).toFixed(1)}`;
-      if (cmin !== cmax) d += `V${Y(cmin).toFixed(1)}V${Y(cmax).toFixed(1)}V${Y(clast).toFixed(1)}`;
-      else if (clast !== cf) d += `V${Y(clast).toFixed(1)}`;
-    };
-    let lastX = 0, lastLv = 0;
-    for (let i = 0; i < s.n; ++i) {
-      if (chOf(i) !== L.c) continue;
-      const v = s.lv[i], x = Math.round(X[i]);
-      if (prevT != null && s.t[i] - prevT > RANK_GAP && started) {
-        flush(); col = -1;
-        if (single) { fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`; }
-        bridge += `M${lastX} ${Y(lastLv).toFixed(1)}H${x}`;
-        ln += `<path d="${d}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
-        d = ""; started = false; areaStart = null;
-      }
-      if (x !== col) { flush(); col = x; cf = cmin = cmax = clast = v; }
-      else { cmin = Math.min(cmin, v); cmax = Math.max(cmax, v); clast = v; }
-      if (v > best) {
-        if (best) marks += `<circle cx="${X[i].toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.6" fill="${rankColour(v)}" stroke="var(--panel)" stroke-width="1"/>`;
-        best = v;
-      }
-      prevT = s.t[i]; lastX = x; lastLv = v;
-    }
-    flush();
-    if (single && started) fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`;
-    if (bridge) ln += `<path d="${bridge}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-opacity=".35" stroke-dasharray="2 3"/>`;
-    if (d) ln += `<path d="${d}" fill="none" stroke="${L.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
-  }
-  if (fill) svg += `<path d="${fill}" fill="url(#rfill)"/>`;
-  svg += ln;
-  // a dot per match when they have room
-  if (unit >= 5) for (let i = 0; i < s.n; ++i) svg += `<circle cx="${X[i].toFixed(1)}" cy="${Y(s.lv[i]).toFixed(1)}" r="1.8" fill="${single ? rankColour(s.lv[i]) : (lines.find(l => l.c === chOf(i)) || {}).colour}"/>`;
-  svg += marks;
-  // the peak: the first match at their highest rank
+  const colOf = new Map(lines.map(l => [l.c, l.colour]));
   let pk = 0;
   for (let i = 1; i < s.n; ++i) if (s.lv[i] > s.lv[pk]) pk = i;
-  { const v = s.lv[pk], px = X[pk], py = Y(v), c = rankColour(v);
-    const label = `Peak: ${rankName(v)}`, lw = label.length * 0.5 * em;
-    const lx = Math.max(x0 + lw / 2, Math.min(x1 - lw / 2, px));
-    svg += `<circle cx="${px}" cy="${py}" r="4.5" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>`;
-    svg += `<text x="${lx}" y="${Math.max(12, py - 8)}" text-anchor="middle" font-size="${0.82 * em}" font-weight="600" fill="${c}">${esc(label)}</text>`; }
-  svg += `<line id="hov" x1="0" x2="0" y1="${y0}" y2="${y1}" stroke="rgb(168,181,201)" stroke-opacity="0"/><circle id="hovd" r="4" cx="-20" cy="-20" fill="none" stroke-width="2"/>`;
-  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="cursor:pointer">${svg}</svg>`;
-  const el = box.querySelector("svg"), hov = el.querySelector("#hov"), hovd = el.querySelector("#hovd");
-  const nearest = mx => {   // the match drawn nearest to mx
-    let a = 0, b = s.n - 1;
-    while (a < b) { const m = (a + b) >> 1; if (X[m] < mx) a = m + 1; else b = m; }
-    return a > 0 && mx - X[a - 1] < X[a] - mx ? a - 1 : a;
+  // where match i sits at zoom k (no offset): x0 + base(i)
+  const layout = k => {
+    const wv = pw * k, gp = gaps.length ? Math.min(16 * Math.sqrt(k), 0.22 * wv / gaps.length) : 0;
+    return { wv, gp, unit: s.n > 1 ? (wv - gaps.length * gp) / (s.n - 1) : 0 };
   };
-  let cur = -1;
-  const off = () => { cur = -1; hov.setAttribute("stroke-opacity", 0); hovd.setAttribute("cx", -20); delete el.dataset.rtip; };
-  el.addEventListener("mousemove", e => {
-    const r = el.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
-    if (mx < x0 - 6 || mx > x1 + 6) { off(); return; }
-    const i = nearest(mx);
-    // over a stretch of time off: say how long it was
-    const gi = gaps.find(g => mx > X[g - 1] + unit / 2 && mx < X[g] - unit / 2);
+  const baseOf = (L, i) => s.n > 1 ? i * L.unit + G[i] * L.gp : pw / 2;
+  const kMax = Math.max(1, 48 * (s.n - 1) / pw);
+  const z = box.rz && box.rz.n === s.n ? box.rz : (box.rz = { n: s.n, k: 1, frac: 0 });
+  z.k = Math.min(z.k, kMax);
+  let L = layout(z.k), off = z.frac * L.wv;
+  const X = new Float64Array(s.n);
+  const clampOff = () => { off = Math.max(0, Math.min(L.wv - pw, off)); z.frac = L.wv ? off / L.wv : 0; };
+  clampOff();
+
+  // the overview strip: the whole series, worked out once
+  let strip = "";
+  { const L1 = layout(1), cols = new Map();
+    for (let i = 0; i < s.n; ++i) {
+      const x = Math.round(x0 + baseOf(L1, i)), v = s.lv[i], c = cols.get(x);
+      if (c) { c[0] = Math.min(c[0], v); c[1] = Math.max(c[1], v); } else cols.set(x, [v, v]);
+    }
+    const yS = r => yb1 - 2 - (r - loAll) / Math.max(1, hiAll - loAll) * (brushH - 4);
+    let d = "";
+    for (const [x, [a, b]] of cols) d += `M${x} ${yS(a).toFixed(1)}V${(yS(b) - 0.8).toFixed(1)}`;
+    strip = `<rect x="${x0}" y="${yb0}" width="${pw}" height="${brushH}" rx="3" fill="rgb(115,128,148)" fill-opacity=".08"/><path d="${d}" stroke="rgb(140,150,165)" stroke-opacity=".7" stroke-width="1"/>`; }
+
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="cursor:crosshair;touch-action:pan-y"></svg>
+    <div class="rzoom"><button class="btn ghost" data-z="out"${tipAttr("Zoom out")}>&minus;</button><button class="btn ghost" data-z="in"${tipAttr("Zoom in")}>+</button><button class="btn ghost" data-z="fit"${tipAttr("Show every match again (or double click the chart)")}>Fit</button></div>`;
+  const el = box.querySelector("svg"), zoomBar = box.querySelector(".rzoom");
+  let hov = null, hovd = null, cur = -1, iA = 0, iB = s.n - 1;
+
+  const render = () => {
+    for (let i = 0; i < s.n; ++i) X[i] = x0 - off + baseOf(L, i);
+    const unit = L.unit;
+    // the matches in view, one more either side so the line runs to the edges
+    const first = mx => { let a = 0, b = s.n; while (a < b) { const m = (a + b) >> 1; if (X[m] < mx) a = m + 1; else b = m; } return a; };
+    iA = Math.max(0, first(x0) - 1); iB = Math.min(s.n - 1, first(x1 + 0.01));
+    [lo, hi] = z.k > 1.001 ? rankRange(iA, iB) : [loAll, hiAll];
+    let svg = `<defs><clipPath id="rclip"><rect x="${x0 - 4}" y="0" width="${pw + 8}" height="${y1 + 2}"/></clipPath><linearGradient id="rgrad" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${Y(1)}" y2="${Y(40)}">`;
+    for (const [a, b] of [[1, 19], [20, 29], [30, 35], [36, 40]]) {
+      const f = r => Math.max(0, Math.min(1, (r - 1) / 39)).toFixed(4);
+      svg += `<stop offset="${f(a - 0.5)}" stop-color="${rankColour(a)}"/><stop offset="${f(b + 0.5)}" stop-color="${rankColour(a)}"/>`;
+    }
+    svg += `</linearGradient><linearGradient id="rfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="rgb(69,143,245)" stop-opacity=".22"/><stop offset="1" stop-color="rgb(69,143,245)" stop-opacity="0"/></linearGradient></defs>`;
+    // rank guides: every named rank and every 5 levels, a label where there is room
+    let lastY = -1e9;
+    const step = hi - lo > 20 ? 5 : hi - lo > 10 ? 2 : 1;
+    for (let r = hi; r >= lo; --r) {
+      if (!(r >= 36 || r % step === 0)) continue;
+      const y = Y(r);
+      svg += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="rgb(51,61,77)" stroke-opacity=".55"/>`;
+      if (y - lastY >= 0.95 * em) { svg += `<text x="0" y="${y + 4}" font-size="${0.78 * em}" fill="${rankColour(r)}">${esc(rankName(r))}</text>`; lastY = y; }
+    }
+    let plot = "";
+    // time off: a dashed band (the ones in view)
+    for (const i of gaps) {
+      if (i < iA || i - 1 > iB) continue;
+      const a = X[i - 1] + unit / 2, b = X[i] - unit / 2, m = (a + b) / 2;
+      plot += `<rect x="${a + 1}" y="${y0}" width="${Math.max(1, b - a - 2)}" height="${y1 - y0}" fill="rgb(115,128,148)" fill-opacity=".07"/>`;
+      plot += `<line x1="${m}" x2="${m}" y1="${y0}" y2="${y1}" stroke="rgb(115,128,148)" stroke-opacity=".45" stroke-dasharray="2 3"/>`;
+    }
+    // date ticks for what is in view: months, days or hours, the most telling first, each where it has room
+    { const span = s.t[iB] - s.t[iA];
+      const unitT = span > 75 * 86400 ? "m" : span > 2.5 * 86400 ? "d" : "h";
+      const ticks = [];
+      let prevKey = -1;
+      for (let i = iA; i <= iB; ++i) {
+        const d = new Date(s.t[i] * 1000), y = d.getFullYear(), m = d.getMonth(), day = d.getDate(), h = d.getHours();
+        const k = unitT === "m" ? y * 12 + m : unitT === "d" ? (y * 12 + m) * 32 + day : ((y * 12 + m) * 32 + day) * 24 + h;
+        if (k === prevKey) continue;
+        prevKey = k;
+        if (X[i] < x0 - 1 || X[i] > x1 + 1) continue;
+        const prio = unitT === "m" ? (m === 0 ? 0 : m === 6 ? 1 : m % 3 === 0 ? 2 : 3)
+          : unitT === "d" ? (day === 1 ? 0 : d.getDay() === 1 ? 1 : 2) : (ticks.length === 0 || h === 0 ? 0 : h % 6 === 0 ? 1 : 2);
+        ticks.push({ i, y, m, day, h, prio, newDay: unitT === "h" && (h === 0 || !ticks.some(o => o.day === day)) });
+      }
+      const tickW = (unitT === "m" ? (narrow ? 3.6 : 4.4) : unitT === "d" ? 4 : 8) * em, placed = [];
+      for (let p = 0; p < 4; ++p)
+        for (const tk of ticks) if (tk.prio === p && placed.every(o => Math.abs(X[o.i] - X[tk.i]) >= tickW)) placed.push(tk);
+      placed.sort((a, b) => a.i - b.i);
+      placed.forEach((tk, k) => {
+        const hh = new Date(s.t[tk.i] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        const lbl = unitT === "m" ? (tk.m === 0 || k === 0 ? `${MONTHS[tk.m]} ${tk.y}` : MONTHS[tk.m])
+          : unitT === "d" ? `${tk.day} ${MONTHS[tk.m]}${k === 0 || (tk.m === 0 && tk.day === 1) ? " " + tk.y : ""}`
+          : (k === 0 || tk.newDay ? `${tk.day} ${MONTHS[tk.m]}, ` : "") + hh;
+        svg += `<line x1="${X[tk.i]}" x2="${X[tk.i]}" y1="${y1}" y2="${y1 + 4}" stroke="rgb(115,128,148)"/>`;
+        svg += `<text x="${X[tk.i]}" y="${y1 + 1.15 * em}" text-anchor="${X[tk.i] < x0 + 2 * em ? "start" : X[tk.i] > x1 - 2 * em ? "end" : "middle"}" font-size="${0.75 * em}" fill="rgb(115,128,148)">${lbl}</text>`;
+      }); }
+    svg += `<line x1="${x0}" x2="${x1}" y1="${y1}" y2="${y1}" stroke="rgb(51,61,77)"/>`;
+    // the lines, per pixel column; broken at time off (a faint dash carries the rank across)
+    let fill = "", ln = "", marks = "";
+    for (let li = lines.length - 1; li >= 0; --li) {
+      const Ln = lines[li];
+      let d = "", col = -1, cf = 0, cmin = 0, cmax = 0, clast = 0, prevT = null, started = false, bridge = "";
+      let areaStart = null;
+      const flush = () => {
+        if (!started) { d += `M${col} ${Y(cf).toFixed(1)}`; started = true; if (areaStart == null) areaStart = col; }
+        else d += `H${col}V${Y(cf).toFixed(1)}`;
+        if (cmin !== cmax) d += `V${Y(cmin).toFixed(1)}V${Y(cmax).toFixed(1)}V${Y(clast).toFixed(1)}`;
+        else if (clast !== cf) d += `V${Y(clast).toFixed(1)}`;
+      };
+      let lastX = 0, lastLv = 0, have = false;
+      // the line of a character that last played before the view still runs in from the left
+      let from = iA;
+      if (!single) { while (from > 0 && chOf(from) !== Ln.c) --from; }
+      for (let i = from; i <= iB; ++i) {
+        if (chOf(i) !== Ln.c) continue;
+        const v = s.lv[i], x = Math.round(X[i]);
+        if (prevT != null && s.t[i] - prevT > RANK_GAP && started) {
+          flush(); col = -1; have = false;
+          if (single) { fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`; }
+          bridge += `M${lastX} ${Y(lastLv).toFixed(1)}H${x}`;
+          ln += `<path d="${d}" fill="none" stroke="${Ln.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
+          d = ""; started = false; areaStart = null;
+        }
+        if (!have || x !== col) { if (have) flush(); col = x; cf = cmin = cmax = clast = v; have = true; }
+        else { cmin = Math.min(cmin, v); cmax = Math.max(cmax, v); clast = v; }
+        prevT = s.t[i]; lastX = x; lastLv = v;
+      }
+      if (have) flush();
+      // a character that keeps playing after the view: its rank runs on to the right edge
+      if (started && !single) { let j = iB + 1; while (j < s.n && chOf(j) !== Ln.c) ++j; if (j < s.n && s.t[j] - prevT <= RANK_GAP) d += `H${Math.round(Math.min(X[j], x1 + 4))}`; }
+      if (single && started) fill += `M${areaStart} ${y1}` + d.replace(/^M/, "L") + `H${lastX}V${y1}Z`;
+      if (bridge) ln += `<path d="${bridge}" fill="none" stroke="${Ln.colour || "url(#rgrad)"}" stroke-opacity=".35" stroke-dasharray="2 3"/>`;
+      if (d) ln += `<path d="${d}" fill="none" stroke="${Ln.colour || "url(#rgrad)"}" stroke-width="${single ? 1.6 : li ? 1.3 : 1.6}" stroke-linejoin="round"/>`;
+    }
+    // new highs of each character (worked out over the whole series, drawn in view)
+    { const best = new Map();
+      for (let i = 0; i <= iB; ++i) {
+        const c = chOf(i), v = s.lv[i], b = best.get(c) || 0;
+        if (v > b) { if (b && i >= iA) marks += `<circle cx="${X[i].toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.6" fill="${rankColour(v)}" stroke="var(--panel)" stroke-width="1"/>`; best.set(c, v); }
+      } }
+    if (fill) plot += `<path d="${fill}" fill="url(#rfill)"/>`;
+    plot += ln;
+    // a dot per match when they have room; zoomed in further, its result as a ring
+    if (unit >= 5) {
+      const r = Math.min(3.6, 1.2 + unit * 0.12), ring = unit >= 12;
+      for (let i = iA; i <= iB; ++i) {
+        const c = single ? rankColour(s.lv[i]) : colOf.get(chOf(i)) || "rgb(140,150,165)";
+        plot += `<circle cx="${X[i].toFixed(1)}" cy="${Y(s.lv[i]).toFixed(1)}" r="${r}" fill="${c}"${ring ? ` stroke="${s.w[i] === "1" ? "var(--good)" : "var(--bad)"}" stroke-width="1.5"` : ""}/>`;
+      }
+    }
+    plot += marks;
+    // the peak: the first match at their highest rank
+    if (pk >= iA && pk <= iB) {
+      const v = s.lv[pk], px = X[pk], py = Y(v), c = rankColour(v);
+      const label = `Peak: ${rankName(v)}`, lw = label.length * 0.5 * em;
+      const lx = Math.max(x0 + lw / 2, Math.min(x1 - lw / 2, px));
+      plot += `<circle cx="${px}" cy="${py}" r="4.5" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>`;
+      // above the point, or under it where the zoom buttons (top right) would cover it
+      const ly = Math.max(12, py - 8), under = ly < y0 + 4 && lx + lw / 2 > x1 - 120;
+      plot += `<text x="${lx}" y="${under ? py + 18 : ly}" text-anchor="middle" font-size="${0.82 * em}" font-weight="600" fill="${c}">${esc(label)}</text>`;
+    }
+    svg += `<g clip-path="url(#rclip)">${plot}</g>`;
+    // the strip: the whole series, the part in view lit
+    const wa = x0 + off / z.k, ww = Math.max(6, pw / z.k);
+    svg += strip + `<rect x="${wa.toFixed(1)}" y="${yb0}" width="${ww.toFixed(1)}" height="${brushH}" rx="3" fill="rgb(69,143,245)" fill-opacity="${z.k > 1.001 ? .22 : .1}" stroke="rgb(69,143,245)" stroke-opacity="${z.k > 1.001 ? .8 : .3}" style="cursor:grab"/>`;
+    svg += `<line id="hov" x1="0" x2="0" y1="${y0}" y2="${y1}" stroke="rgb(168,181,201)" stroke-opacity="0"/><circle id="hovd" r="4" cx="-20" cy="-20" fill="none" stroke-width="2"/>`;
+    el.innerHTML = svg;
+    hov = el.querySelector("#hov"); hovd = el.querySelector("#hovd");
+    zoomBar.classList.toggle("zoomed", z.k > 1.001);
+    const shown = iB - iA + 1;
+    zoomBar.dataset.n = z.k > 1.001 ? `${Num(Math.max(1, Math.min(s.n, shown - 2)))} of ${Num(s.n)}` : "";
+    cur = -1;
+  };
+  let queued = false;
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); if (lastMove) showAt(lastMove); }); } };
+
+  // zoom to k around the screen x mx: the match under it stays under it
+  const zoomTo = (k, mx) => {
+    k = Math.max(1, Math.min(kMax, k));
+    if (Math.abs(k - z.k) < 1e-6) return;
+    mx = Math.max(x0, Math.min(x1, mx));
+    let i = 0; { let a = 0, b = s.n - 1; while (a < b) { const m = (a + b + 1) >> 1; if (X[m] <= mx) a = m; else b = m - 1; } i = a; }
+    const j = Math.min(s.n - 1, i + 1), t = j > i && X[j] > X[i] ? Math.max(0, Math.min(1, (mx - X[i]) / (X[j] - X[i]))) : 0;
+    z.k = k; L = layout(k);
+    off = x0 + baseOf(L, i) + t * (baseOf(L, j) - baseOf(L, i)) - mx;
+    clampOff(); later();
+  };
+  const fit = () => { z.k = 1; L = layout(1); off = 0; clampOff(); later(); };
+  const toX = e => { const r = el.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height }; };
+
+  // hover: the match drawn nearest to the pointer, or the time off under it
+  const nearest = mx => {
+    let a = iA, b = iB;
+    while (a < b) { const m = (a + b) >> 1; if (X[m] < mx) a = m + 1; else b = m; }
+    return a > iA && mx - X[a - 1] < X[a] - mx ? a - 1 : a;
+  };
+  let lastMove = null;
+  const off_ = () => { cur = -1; if (hov) { hov.setAttribute("stroke-opacity", 0); hovd.setAttribute("cx", -20); } delete el.dataset.rtip; };
+  const showAt = p => {
+    const { x: mx, y: my } = p;
+    if (mx < x0 - 6 || mx > x1 + 6 || my > y1 + 4) {
+      off_();
+      if (my >= yb0 - 2) el.dataset.rtip = JSON.stringify({ t: "Every ranked match", s: "Drag the lit part, or click where to look" });
+      return;
+    }
+    const unit = L.unit;
+    const gi = gaps.find(g => g - 1 >= iA && g <= iB && mx > X[g - 1] + unit / 2 && mx < X[g] - unit / 2);
     if (gi) {
       cur = -1; hovd.setAttribute("cx", -20); hov.setAttribute("stroke-opacity", 0);
       el.dataset.rtip = JSON.stringify({ t: `No ranked matches for ${spanText(s.t[gi] - s.t[gi - 1])}`, s: `${whenText(s.t[gi - 1])}  -  ${whenText(s.t[gi])}` });
       return;
     }
+    const i = nearest(mx);
     if (i === cur) return;
     cur = i;
     const v = s.lv[i], won = s.w[i] === "1", c = chOf(i);
@@ -1430,14 +1552,73 @@ function rankChart(box, s, lines, ctx) {
       ["Match", `${Num(i + 1)} of ${Num(s.n)}`]];
     if (i === pk) rows.unshift(["Peak", "First time at " + rankName(v), rankColour(v)]);
     el.dataset.rtip = JSON.stringify({ t: whenText(s.t[i]), i: c >= 0 ? c : null, s: `${charName(c)} vs ${charName(s.oc[i])}`, r: rows,
-      h: ["Click: this match in Replays (that day, that matchup)"] });
+      h: ["Click: this match in Replays (that day, that matchup)", "Scroll: zoom  -  drag: move"] });
+  };
+
+  // pointers: one drags (the chart or the strip), two pinch; a press that does not move is a click
+  const ptrs = new Map();
+  let drag = null, pinch = null;
+  el.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    const p = toX(e);
+    ptrs.set(e.pointerId, p);
+    el.setPointerCapture(e.pointerId);
+    if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      pinch = { d: Math.abs(a.x - b.x) || 1, k: z.k }; drag = null; return;
+    }
+    if (p.y >= yb0 - 3) {   // the strip: drag the lit part (a press outside it jumps there first)
+      const wa = x0 + off / z.k, ww = pw / z.k;
+      if (p.x < wa || p.x > wa + ww) { off = (p.x - x0 - ww / 2) * z.k; clampOff(); later(); }
+      drag = { strip: true, x: p.x, off, moved: true };
+    } else drag = { strip: false, x: p.x, off, moved: false };
   });
-  el.addEventListener("mouseleave", off);
-  el.addEventListener("click", () => {
-    if (cur < 0) return;
-    const day = new Date(s.t[cur] * 1000).toISOString().slice(0, 10);   // the server's dates are UTC
-    profileReplays({ ...ctx, sel: chOf(cur) }, { opponent_character: s.oc[cur], from: day, to: day, winner: s.w[cur] === "1" ? "win" : "loss" });
+  el.addEventListener("pointermove", e => {
+    const p = toX(e);
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
+    if (pinch && ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      zoomTo(pinch.k * (Math.abs(a.x - b.x) || 1) / pinch.d, (a.x + b.x) / 2);
+      return;
+    }
+    if (drag) {
+      const dx = p.x - drag.x;
+      if (!drag.moved && Math.abs(dx) > 4) { drag.moved = true; el.style.cursor = "grabbing"; }
+      if (drag.moved) { off = drag.strip ? drag.off + dx * z.k : drag.off - dx; clampOff(); later(); off_(); return; }
+    }
+    lastMove = p;
+    showAt(p);
   });
+  const up = e => {
+    if (!ptrs.delete(e.pointerId)) return;
+    if (ptrs.size < 2) pinch = null;
+    const d = drag; drag = null; el.style.cursor = "crosshair";
+    if (d && !d.moved && !d.strip && e.type === "pointerup" && cur >= 0) {
+      const day = new Date(s.t[cur] * 1000).toISOString().slice(0, 10);   // the server's dates are UTC
+      profileReplays({ ...ctx, sel: chOf(cur) }, { opponent_character: s.oc[cur], from: day, to: day, winner: s.w[cur] === "1" ? "win" : "loss" });
+    }
+  };
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  el.addEventListener("mouseleave", () => { lastMove = null; off_(); });
+  el.addEventListener("wheel", e => {
+    const p = toX(e);
+    if (p.x < x0 - 6 || p.x > x1 + 6) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    if (Math.abs(e.deltaX) > Math.abs(dy)) { off += e.deltaX; clampOff(); later(); return; }   // a sideways swipe moves along
+    zoomTo(z.k * Math.exp(-dy * 0.0025), p.x);
+  }, { passive: false });
+  el.addEventListener("dblclick", fit);
+  zoomBar.addEventListener("click", e => {
+    const b = e.target.closest("[data-z]");
+    if (!b) return;
+    const w = b.dataset.z, mid = cur >= 0 ? X[cur] : (x0 + x1) / 2;
+    if (w === "fit") fit(); else zoomTo(w === "in" ? z.k * 2 : z.k / 2, mid);
+  });
+  box.tabIndex = -1;
+  box.onkeydown = e => { if (e.key === "Escape" && z.k > 1) fit(); };
+  render();
 }
 
 // =============================================================================================
@@ -1753,7 +1934,7 @@ function sideHtml(r, s) {
   const art = `<span class="sideart"${tipAttr(charName(c) + (col != null ? ", " + colourName(col) : ""))}>${spr(c, "big" + (s === 1 ? " flip" : ""), col)}</span>`;
   return s === 1
     ? `<div class="side">${art}<div class="who">${nm}<div class="sl">${win ? win + " " : ""}${sub}</div></div></div>`
-    : `<div class="side r">${art}${win}<div class="who">${nm}<div class="sl">${sub}</div></div></div>`;
+    : `<div class="side r">${art}<div class="who">${nm}<div class="sl">${sub}${win ? " " + win : ""}</div></div></div>`;
 }
 // The stage between the two sides, with the music and the rules in its tooltip.
 function stageHtml(r, cls) {
@@ -1769,12 +1950,12 @@ function roundsText(r, me) {
   // "<winner>:<frames>,..." (a string in the API: see docs/API_V2.md)
   const list = typeof r.rounds === "string" && r.rounds ? r.rounds.split(",").map(x => { const [w, f] = x.split(":"); return { winner: +w, frames: +f }; }) : [];
   r = { ...r, rounds: list };
-  if (!r.rounds.length) return { t: "", tip: "" };
+  if (!r.rounds.length) return { t: "", sc: "", len: "", tip: "" };
   const a = r.rounds.filter(x => x.winner === 1).length, b = r.rounds.filter(x => x.winner === 2).length;
   const secs = Math.round((r.match_frames || 0) / 60), len = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   const sc = me === 2 ? `${b}-${a}` : `${a}-${b}`;
   const tip = r.rounds.map((x, i) => `Round ${i + 1}: ${x.winner === 0 ? "draw" : (r["p" + x.winner] || "Offline player") + " won"} (${Math.floor(x.frames / 3600)}:${String(Math.round(x.frames / 60) % 60).padStart(2, "0")})`).join("\n");
-  return { t: `${sc} &middot; ${len}`, tip: `Rounds ${sc}, ${len} of fighting\n${tip}` };
+  return { t: `${sc} &middot; ${len}`, sc, len, tip: `Rounds ${sc}, ${len} of fighting\n${tip}` };
 }
 // byUpload: the list is in upload order, so the date shown is the upload's (the tooltip has both).
 function replayRow(r, byUpload) {
@@ -1784,7 +1965,7 @@ function replayRow(r, byUpload) {
   const label = `${r.p1 || "Offline player"} (${charName(r.p1_toon)}) vs ${r.p2 || "Offline player"} (${charName(r.p2_toon)})`;
   const rt = roundsText(r, 1);
   return `<div class="rep">
-    <div class="match">${sideHtml(r, 1)}${stageHtml(r, "stg")}${sideHtml(r, 2)}</div>
+    <div class="match">${sideHtml(r, 1)}<div class="mid">${stageHtml(r, "stg")}${musicHtml(r)}</div>${sideHtml(r, 2)}</div>
     <div class="date"><span${tipAttr(w.tip)}>${esc(w.d)}</span><span class="t"${tipAttr(w.tip)}>${esc(w.t)}</span>${rt.t ? `<span class="meta"${tipAttr(rt.tip)}>${rt.t}${r.netplay === 0 ? ' &middot; <span class="tag">Local</span>' : ""}</span>` : ""}</div>
     <div class="acts">
       <a class="btn primary ib" href="${playUrl(r.filename)}" aria-label="Watch in-game: ${esc(label)}"${tipAttr(WATCH_TIP)}>${EYE}</a>
