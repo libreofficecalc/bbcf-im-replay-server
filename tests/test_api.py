@@ -12,6 +12,9 @@ the live one: section 4 deletes a replay and uploads it again).
    separately at old_server_url).
 4. /upload: a replay that is not in the database is stored with its levels and the summaries
    move by exactly one; the same replay again changes nothing.
+5. /download and /api/v2/bundle.
+6. An account with nothing on the database: /players/<id> and /players/<id>/profile answer 404
+   {"error": "player_not_found"}, a known one 200, a missing endpoint a 404 without that code.
 """
 import collections, datetime, gzip, json, os, random, sys, tarfile, time, urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'backend'))
@@ -27,7 +30,7 @@ db = mariadb.connect(host=C.DB_HOST, port=getattr(C, 'DB_PORT', 3306), user=C.DB
                      database=C.DATABASE, autocommit=True)
 cur = db.cursor()
 failures = []
-RUN = os.environ.get('RUN', '12345')   # which sections
+RUN = os.environ.get('RUN', '123456')   # which sections
 
 
 def check(cond, what):
@@ -37,16 +40,18 @@ def check(cond, what):
 
 
 # ---- reference: the whole table in memory
-cur.execute("SELECT filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, p1_steamid64, p2_steamid64, "
-            "recorder_steamid64, p1_level, p2_level FROM replay_metadata")
-COLS = ['filename', 'datetime_', 'upload_datetime_', 'p1', 'p1_toon', 'p2', 'p2_toon', 'recorder', 'winner', 'p1_steamid64',
-        'p2_steamid64', 'recorder_steamid64', 'p1_level', 'p2_level']
-ROWS = [dict(zip(COLS, r)) for r in cur.fetchall()]
-cur.execute("SELECT steamid64, name FROM player_names")
-NAMES = collections.defaultdict(set)
-for sid, nm in cur.fetchall():
-    NAMES[sid].add(nm)
-print('reference rows', len(ROWS))
+ROWS, NAMES = [], collections.defaultdict(set)
+if '1' in RUN or '2' in RUN:   # only those compare against it (a minute and a few GB on the full copy)
+    cur.execute("SELECT filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, p1_steamid64, p2_steamid64, "
+                "recorder_steamid64, p1_level, p2_level FROM replay_metadata")
+    COLS = ['filename', 'datetime_', 'upload_datetime_', 'p1', 'p1_toon', 'p2', 'p2_toon', 'recorder', 'winner', 'p1_steamid64',
+            'p2_steamid64', 'recorder_steamid64', 'p1_level', 'p2_level']
+    ROWS = [dict(zip(COLS, r)) for r in cur.fetchall()]
+    cur.execute("SELECT steamid64, name FROM player_names")
+    NAMES = collections.defaultdict(set)
+    for sid, nm in cur.fetchall():
+        NAMES[sid].add(nm)
+    print('reference rows', len(ROWS))
 
 
 def ref_query(f):
@@ -303,6 +308,27 @@ if '5' in RUN:
         check(all(v == open(os.path.join(folder, k), 'rb').read() for k, v in got.items()), 'post bundle content differs')
         print('  %d replays: %d bytes in one POST bundle' % (len(many), len(r.data)))
         check(client.post('/api/v2/bundle', data=','.join(many + ['x%d.dat' % i for i in range(1001 - len(many))])).status_code == 400, 'over 1000 accepted')
+
+# ---- 6. a player with nothing on the database
+if '6' in RUN:
+    print('\n6. player not found')
+    cur.execute("SELECT MAX(steamid64) FROM players")
+    unknown = (cur.fetchone()[0] or 76561197960265728) + 1   # one past the highest known account: not on the database
+    cur.execute("SELECT COUNT(*) FROM players WHERE steamid64 = ?", (unknown,))
+    check(cur.fetchone()[0] == 0, 'the made-up account %d is on the database' % unknown)
+    for path in ('/api/v2/players/%d' % unknown, '/api/v2/players/%d/profile' % unknown, '/api/v2/players/%d/profile?character=0' % unknown):
+        r = client.get(path)
+        j = r.get_json(silent=True) or {}
+        check(r.status_code == 404 and r.is_json and j.get('error') == 'player_not_found', '%s: %d %r' % (path, r.status_code, r.data[:120]))
+        check('no replays of this player' in r.get_data(as_text=True), '%s: lost the text older mods look for' % path)
+    cur.execute("SELECT steamid64 FROM players ORDER BY replays DESC LIMIT 1")
+    known = cur.fetchone()[0]
+    for path in ('/api/v2/players/%d' % known, '/api/v2/players/%d/profile' % known):
+        r = client.get(path)
+        check(r.status_code == 200 and (r.get_json() or {}).get('steamid64', str(known)) == str(known), '%s: %d' % (path, r.status_code))
+    r = client.get('/api/v2/players/%d/no_such_thing' % known)   # a missing endpoint is a plain 404, not "player not found"
+    check(r.status_code == 404 and b'player_not_found' not in r.data, 'missing endpoint answered like an unknown player')
+
 
 print('\n%s: %d failures' % ('PASS' if not failures else 'FAIL', len(failures)))
 sys.exit(1 if failures else 0)

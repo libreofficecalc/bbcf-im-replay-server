@@ -7,6 +7,7 @@ Endpoints (GET, JSON unless noted):
   /api/v2/replays            replays matching any combination of filters, newest first, by pages
   /api/v2/players            players by name (every name a Steam account has used)
   /api/v2/players/<id>       one player: names, characters played, wins, levels, last played
+                             (404 {"error": "player_not_found"}: no replay of theirs on the database)
   /api/v2/players/<id>/replays?character=<c>
                              every replay of a player on a character in one answer (compact rows)
   /api/v2/characters/<toon>/players
@@ -78,6 +79,15 @@ def database_error(e):
     if getattr(e, "errno", None) == 1969:   # max_statement_time exceeded
         return jsonify({"error": "this search takes too long: add a player or a character"}), 503
     return jsonify({"error": "database error"}), 500
+
+
+def player_not_found():
+    """The answer for an account with nothing on the database (no replay of theirs was ever
+    uploaded): 404 with {"error": "player_not_found"}. Its own code so the website and the mod can
+    tell "this player has no replays here yet" from a server that failed (500/503, {"error": ...}
+    with another text) and from a missing endpoint (404 without that code). "message" keeps the
+    text servers before this one sent (in an HTML 404 page), which older mods look for."""
+    return jsonify({"error": "player_not_found", "message": "no replays of this player"}), 404
 
 
 def arg_int(name, lo=None, hi=None):
@@ -438,7 +448,7 @@ def player(steamid64):
     p = cur.fetchone()
     if not p:
         conn.close()
-        abort(404, "no replays of this player")
+        return player_not_found()
     cur.execute("SELECT toon, replays, wins, max_level, last_level, last_played FROM player_characters WHERE steamid64 = ? ORDER BY replays DESC", (steamid64,))
     chars = [{"character": r["toon"], "replays": r["replays"], "wins": r["wins"], "max_level": r["max_level"], "last_level": r["last_level"],
               "last_played": r["last_played"].strftime("%Y-%m-%d %H:%M:%S") if r["last_played"] else None} for r in cur.fetchall()]

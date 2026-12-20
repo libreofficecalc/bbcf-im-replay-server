@@ -118,6 +118,21 @@ fewer than two matchups reach 20), the players met most (first 100 by games, max
 by hour of the day in UTC with the player's own UTC offset when they uploaded replays themselves.
 The match history is `/api/v2/replays?player=<id>[&character=c]&sort=newest`.
 
+**A player with nothing on the database** (2026-12-20): `/api/v2/players/<steamid>` and
+`/api/v2/players/<steamid>/profile` answer **404** with
+`{"error": "player_not_found", "message": "no replays of this player"}` when no replay of that
+account was ever uploaded. Each kind of failure stays its own:
+
+| Answer | Means |
+|---|---|
+| 200 + the profile | on the database (with `?character=c` they may have 0 games on it: still 200) |
+| 404 + `"error": "player_not_found"` | not on the database: nobody with uploads on has played them online yet |
+| 404 without that code | the endpoint is missing (an older server) |
+| 500 / 503 + `"error": "..."` | the database failed or the query ran too long |
+
+Servers before this answered the same 404 as an HTML page (`<p>no replays of this player</p>`);
+the mod and the website treat a 404 carrying that text as "not found" too, so either server works.
+
 `GET /api/v2/capabilities`: `{"player_profile": 1}` (more flags since: see migration 012 below). The mod asks it before using the profile;
 a server without it answers 404 and the mod keeps its older profile.
 

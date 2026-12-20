@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, Response, request, jsonify, abort
 import mariadb
 
-from api_v2 import connect, arg_int, escape_like, RIVALRY_MIN_GAMES
+from api_v2 import connect, arg_int, escape_like, player_not_found, RIVALRY_MIN_GAMES
 from steam_profiles import queue as steam_queue, FRESH, RETRY_MISSING
 
 stats = Blueprint("stats", __name__)
@@ -624,14 +624,15 @@ def player_profile(steamid):
     and when they play (hours of the day in UTC, and their own UTC offset when known).
     character (optional): only games on that character, for everything but the list of
     characters. opponents (default 100, max 300): how many of the players they met most.
-    The match history is /api/v2/replays?player=<id>."""
+    The match history is /api/v2/replays?player=<id>.
+    An account with no replay on the database: 404 {"error": "player_not_found"} (api_v2.player_not_found)."""
     character = arg_int("character", 0, CHARACTERS - 1)
     n_opp = min(arg_int("opponents", 1) or 100, 300)
     cur = connect().cursor()
     cur.execute("SELECT name, replays, uploads, last_played FROM players WHERE steamid64 = ?", (steamid,))
     p = cur.fetchone()
     if not p:
-        abort(404, "no replays of this player")
+        return player_not_found()
     name, replays, uploads, last_played = p
     iso = lambda d: d.isoformat(sep=" ") if d else None
     cur.execute("SELECT name FROM player_names WHERE steamid64 = ? ORDER BY last_used DESC", (steamid,))

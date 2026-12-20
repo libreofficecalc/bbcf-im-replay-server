@@ -242,6 +242,12 @@ input::placeholder { color: var(--faint); }
 .loading::after { content: ""; animation: dots 1s steps(4) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 .err { color: var(--bad); }
+/* a profile link to an account with nothing on the database (playerNotFound in app.js) */
+.centre.nf-wrap { grid-template-columns: minmax(0, 38em); justify-content: center; }
+.nf { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; padding: 28px clamp(16px, 4vw, 32px); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.nf-t { font-size: 1.5em; font-weight: 600; color: var(--text); }
+.nf p { margin: 0; line-height: 1.5; }
+.nf-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
 
 /* tooltip (ImGui-like) */
 #tip { position: fixed; z-index: 50; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-line; max-width: 420px; font-size: .92em; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }

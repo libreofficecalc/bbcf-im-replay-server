@@ -147,9 +147,19 @@ async function fetchJson(path) {
     catch (e) { if (tries < 2) { await sleep(800 * (tries + 1)); continue; } throw e; }
     if (r.ok) return r.json();
     if ((r.status === 503 || r.status === 429) && tries < 2) { await sleep(r.status === 429 ? 4000 : 400 + 800 * tries); continue; }
-    throw new Error((await r.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || r.status);
+    const text = await r.text();
+    let code = "";
+    try { code = JSON.parse(text).error || ""; } catch (e) { /* an HTML error page */ }
+    const err = new Error(text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || r.status);
+    err.status = r.status;
+    err.code = code;
+    throw err;
   }
 }
+// An account with nothing on the database: 404 {"error": "player_not_found"}, or (servers before
+// that code) the same 404 as an HTML page saying "no replays of this player". Any other 404 is a
+// missing endpoint, not this.
+const isPlayerNotFound = e => !!e && e.status === 404 && (e.code === "player_not_found" || /no replays of this player/i.test(e.message || ""));
 function api(path) {
   if (cache.has(path)) return cache.get(path);
   const p = fetchJson(path);
@@ -912,7 +922,13 @@ async function pagePlayer(id, p) {
   view().innerHTML = loadingHtml;
   const sel = p.character !== undefined && p.character !== "" ? +p.character : -1;
   // One call: the profile and the Steam names the server knows (the rank chart asks for its own).
-  const pr = await api(`/api/v2/players/${encodeURIComponent(id)}/profile${sel >= 0 ? "?character=" + sel : ""}`);
+  let pr;
+  try { pr = await api(`/api/v2/players/${encodeURIComponent(id)}/profile${sel >= 0 ? "?character=" + sel : ""}`); }
+  catch (e) {
+    if (!isPlayerNotFound(e)) throw e;   // the server failed: render() shows "Could not load this."
+    if (current(tok)) playerNotFound(id);
+    return;
+  }
   if (!current(tok)) return;
   steamSeed(pr.steam);
   if (prof.key !== id + "_" + sel) { prof.year = ""; prof.key = id + "_" + sel; }
@@ -1074,6 +1090,27 @@ function muRows(pr) {
   const ranked = prof.ranked && any;
   return { any, ranked, rows: pr.matchups.map(m => ({ c: m[0], g: ranked ? m[3] : m[1], w: ranked ? m[4] : m[2] })).filter(r => r.g > 0) };
 }
+// A profile link (a right-click on a name, the mod's "Replay database profile") to an account
+// with nothing on the database: say so, and why, instead of an error.
+function playerNotFound(id) {
+  view().innerHTML = `
+    <button class="chip back" id="pback">&lt; Back</button>
+    <div class="centre nf-wrap"><div class="nf" id="nf">
+      ${avatar("?", 5.5, id)}
+      <div class="nf-t">No replays from this player yet</div>
+      <p class="soft">Nothing from this Steam account is on the replay database. Their matches show up here once they
+        play online against someone who uploads replays with the Improvement Mod, unless they have turned replay uploads off.</p>
+      <div class="nf-acts">
+        <button class="idchip" id="copyid"${tipAttr("Click: copy their Steam ID")}><span class="faint">Steam ID</span> ${esc(id)}</button>
+        <a class="btn sm" href="https://steamcommunity.com/profiles/${esc(id)}" target="_blank" rel="noopener">Steam profile</a>
+        <a class="btn sm" href="#/players">Find a player</a>
+      </div>
+    </div></div>`;
+  steamFill($("#nf"));
+  $("#pback").onclick = () => history.length > 1 ? history.back() : go("/players");
+  $("#copyid").onclick = e => { navigator.clipboard && navigator.clipboard.writeText(id); e.currentTarget.classList.add("done"); };
+}
+
 // The replays behind a number on the profile: this player (by id, their name shown), the
 // character chosen above, and the opponent's character or account; newest matches first.
 function profileReplays(ctx, extra) {
