@@ -7,8 +7,8 @@
      Easter            Good Friday - Easter Monday       BBCF anniversary  Apr 24 - 28
      Halloween         Oct 24 - Nov 2                    Christmas         Dec 15 - 26
      New Year          Dec 27 - Jan 15
-   "Falling snow and effects" is the mod's SeasonalSnow. Test links: ?theme=<look|off>, ?fx=0|1,
-   ?date=YYYY-MM-DD (what "Follow the season" sees), ?greet=<look> (the greeting of that day).
+   "Falling snow and effects" is the mod's SeasonalSnow. Nothing in the address changes the look:
+   only the picker and today's date do.
 
    Cost: one canvas behind the page and one along its top edge, redrawn with requestAnimationFrame
    (so not at all in a hidden tab); with prefers-reduced-motion they are drawn once and stay still.
@@ -27,7 +27,6 @@ const STYLE_ALPHA = 0.87;       // the mod's style.Alpha: ImGui::GetColorU32(ImV
 
 const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const save = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* private window */ } };
-const query = new URLSearchParams(location.search);
 
 // Days since 1970-01-01 of a calendar date (days_from_civil), and Easter Sunday (anonymous Gregorian).
 function dayNumber(y, m, d) {
@@ -45,7 +44,7 @@ function easterDay(y) {
   return dayNumber(y, month, day);
 }
 
-const now = (() => { const q = /^(\d{4})-(\d{2})-(\d{2})$/.exec(query.get("date") || ""); return q ? new Date(+q[1], q[2] - 1, +q[3], 12) : new Date(); })();
+const now = new Date();
 const Y = now.getFullYear(), M = now.getMonth() + 1, D = now.getDate();
 const TODAY = dayNumber(Y, M, D), EASTER = easterDay(Y);
 const CELEBRATED_YEAR = M === 12 ? Y + 1 : Y;   // the year the New Year look celebrates
@@ -64,9 +63,8 @@ function dateLook() {
 const DATE_LOOK = dateLook();
 
 const validMode = m => m === "auto" || m === "off" || LOOKS.includes(m);
-const urlMode = query.get("theme");
-let mode = validMode(urlMode) ? urlMode : (validMode(load(KEY_MODE)) ? load(KEY_MODE) : "auto");
-let effects = query.has("fx") ? query.get("fx") !== "0" : load(KEY_FX) !== "0";
+let mode = validMode(load(KEY_MODE)) ? load(KEY_MODE) : "auto";
+let effects = load(KEY_FX) !== "0";
 let look = null;   // the look on screen, null = none (the usual Midnight)
 
 const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
@@ -1003,8 +1001,6 @@ function showGreeting(kind, year) {
   wrap.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
 }
 function armGreeting() {
-  const forced = query.get("greet");
-  if (forced && GREET[forced]) return showGreeting(forced, forced === "newyear" ? CELEBRATED_YEAR : Y);
   if (mode === "off") return;
   const g = greetingToday();
   if (!g) return;
@@ -1015,42 +1011,6 @@ function armGreeting() {
     save(KEY_GREETED, key);
     showGreeting(g.kind, g.year);
   }, g.delay);
-}
-
-// ---------------------------------------------------------------------------------------------
-// The dev switcher: every look, any date (what "Follow the season" and the greeting see), the
-// effects. Shown with ?dev=1 or when the page is opened from this PC (localhost), never to visitors.
-// It works through the test links (?theme=, ?date=, ?fx=, ?greet=), so a reload shows exactly what a
-// visitor on that day would see.
-const DEV = query.get("dev") === "1" || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-function devPanel() {
-  let hidden = false; try { hidden = sessionStorage.getItem("bbcf.devHidden") === "1"; } catch (e) { /* private window */ }
-  if (!DEV || hidden) return;
-  const el = document.createElement("div");
-  el.className = "th-dev";
-  const iso = `${Y}-${String(M).padStart(2, "0")}-${String(D).padStart(2, "0")}`;
-  el.innerHTML = `<b>DEV</b>
-    <label>Look <select data-k="theme"><option value="">(the visitor's choice)</option>
-      ${["auto", "off", ...LOOKS].map(k => `<option value="${k}"${urlMode === k ? " selected" : ""}>${k === "auto" ? "Follow the season" : NAMES[k]}</option>`).join("")}</select></label>
-    <label>Date <input type="date" data-k="date" value="${query.has("date") ? iso : ""}"></label>
-    <span class="faint">${query.has("date") ? "" : "today: "}${NAMES[DATE_LOOK] || "no season"}</span>
-    <label><input type="checkbox" data-k="fx"${effects ? " checked" : ""}> Effects</label>
-    <select data-k="greet"><option value="">Greeting...</option>${LOOKS.map(k => `<option value="${k}">${NAMES[k]}</option>`).join("")}</select>
-    <button type="button" data-k="hide" title="Hide (until this tab is closed)">x</button>`;
-  document.body.appendChild(el);
-  const apply = (k, v) => {
-    const u = new URL(location.href);
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) u.searchParams.set("dev", "1");
-    if (v === "" || v == null) u.searchParams.delete(k); else u.searchParams.set(k, v);
-    if (k !== "greet") u.searchParams.delete("greet");
-    location.replace(u.toString());
-  };
-  el.addEventListener("change", e => {
-    const k = e.target.dataset.k;
-    if (k === "fx") apply("fx", e.target.checked ? "1" : "0");
-    else if (k) apply(k, e.target.value);
-  });
-  el.querySelector('[data-k="hide"]').addEventListener("click", () => { try { sessionStorage.setItem("bbcf.devHidden", "1"); } catch (e) { /* */ } el.remove(); });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1081,7 +1041,6 @@ function start() {
   if (logo && !logo.complete) logo.addEventListener("load", drawLogo);
   refresh();
   armGreeting();
-  devPanel();
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

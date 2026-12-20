@@ -96,7 +96,7 @@ html[data-theme]:not([data-theme="off"]) .chart [fill="rgb(115,128,148)"] { fill
 #th-back { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
 /* On top of the page's top edge: the string of lights, the snow or grass on it, the corner hat. */
 #th-roof { position: absolute; left: 0; top: 0; width: 100%; pointer-events: none; z-index: 20; }
-html.th-on body > *:not(#th-back):not(#th-roof):not(#tip):not(#modal):not(.menu):not(.pop):not(.th-greet):not(.th-dev) { position: relative; z-index: 1; }
+html.th-on body > *:not(#th-back):not(#th-roof):not(#tip):not(#modal):not(.menu):not(.pop):not(.th-greet) { position: relative; z-index: 1; }
 html.th-on .topbar { padding-top: 18px; }
 /* the logo's head piece (themes.js drawLogo), over the logo and above it into the roof */
 .brand { position: relative; }
@@ -134,13 +134,3 @@ html.th-on .avatar::after { content: ""; position: absolute; pointer-events: non
 .th-greet .yr { font-size: 3.4em; font-weight: 800; line-height: 1; color: rgb(255, 219, 115); }
 .th-greet .msg { margin-top: auto; color: var(--text); }
 .th-greet .btn { margin-top: 14px; min-width: 9em; }
-
-/* ---- the dev switcher (?dev=1 or opened from this PC): every look and any date, for reviewing ---- */
-.th-dev { position: fixed; left: 12px; bottom: 12px; z-index: 70; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-  max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--accent); background: var(--panel);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, .5); font-size: 13px; color: var(--soft); }
-.th-dev b { color: var(--accent-hover); letter-spacing: .1em; }
-.th-dev label { display: flex; align-items: center; gap: 6px; }
-.th-dev select, .th-dev input[type="date"] { height: 28px; padding: 0 6px; font-size: 13px; width: auto; }
-.th-dev button { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 15px; padding: 0 4px; }
-.th-dev button:hover { color: var(--text); }
