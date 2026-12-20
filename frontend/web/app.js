@@ -404,7 +404,7 @@ function bindSort(root, sort, desc, apply, ascFirst = []) {
 
 // =============================================================================================
 // Overview (DrawOverview)
-const ov = { muCharacter: -1, muOpponent: -1, muMinGames: 0, muRanked: true, muSort: 1, muDesc: false, byYear: false };
+const ov = { muCharacter: -1, muOpponent: -1, muMinGames: 0, muRanked: true, muSort: 1, muDesc: false, byYear: false, ignoreColour1: true };
 
 async function pageOverview() {
   const tok = renderSeq;
@@ -603,19 +603,24 @@ function drawMusic(o) {
 }
 
 // Each character's most picked colour (the colour pictures, tools/make_colour_sprites.py).
+// "Ignore Colour 1" (on by default, as in the mod): Colour 1 is every character's default and
+// tops nearly every character, so it is left out of the ranking and the percentages.
+const COLOUR1_TIP = "Colour 1 is every character's default colour, so it tops nearly every character. Leaving it out shows which of the other colours people actually pick; the percentages count only those.";
 function drawColours(o) {
   const el = $("#colCard");
   if (!el) return;
   const by = {};
-  for (const [c, slot, n] of o.colours || []) (by[c] = by[c] || []).push([slot, n]);
+  for (const [c, slot, n] of o.colours || []) if (!(ov.ignoreColour1 && slot === 0)) (by[c] = by[c] || []).push([slot, n]);
   const cells = Object.keys(by).map(Number).sort((a, b) => charName(a).localeCompare(charName(b))).map(c => {
     const list = by[c].sort((a, b) => b[1] - a[1]), tot = list.reduce((a, x) => a + x[1], 0), [slot, n] = list[0];
     const tip = rtip({ t: charName(c), i: c, s: "Most picked colours", r: list.slice(0, 5).map(([s2, n2]) => [colourName(s2), `${(100 * n2 / tot).toFixed(1)}%`]), h: ["Click: their replays"] });
     return `<div class="colcell" data-c="${c}"${tip}>${spr(c, "colart", slot)}<div class="nm">${esc(charName(c))}</div><div class="faint">${esc(colourName(slot))} &middot; ${Percent(n / tot)}</div></div>`;
   }).join("");
   el.innerHTML = `<div class="ttl">Favourite colours</div><div class="sub">The colour each character is picked in most. Hover for the runners-up.</div>
+    <div class="subsw"><label class="check"${tipAttr(COLOUR1_TIP)}><input type="checkbox" id="col1"${ov.ignoreColour1 ? " checked" : ""}>Ignore Colour 1</label></div>
     <div class="colgrid">${cells || '<div class="centre faint" style="min-height:6em">No colours read from the replays yet.</div>'}</div>`;
   el.querySelectorAll(".colcell").forEach(x => x.addEventListener("click", () => go("/replays", { character: x.dataset.c })));
+  $("#col1").addEventListener("change", e => { ov.ignoreColour1 = e.target.checked; drawColours(o); });
 }
 
 function drawCharacters(o) {
