@@ -1,0 +1,12 @@
+# Known versions of the server's code before this deploy: what upgrade.sh installed on 2026-12-05
+# (a5cb22b) and the merged main that followed (4692d33, never installed). deploy_unified.sh only
+# overwrites a file that matches one of these (or the new version); anything else is a hand edit.
+328840c166b4d02349cfcea049e5ccf4a6aa65fbecf558fe30ff8373a1192fca backend/api_v2.py
+f169e6f5f02db7b1b13c1451be83e4ec6823cdc2dc00008fc7edcfd6f9bf78b0 backend/api_v2.py
+8d616346d48264496210491b4cc58d0fff427b517135c2841f4a5fb93f56735f backend/app.py
+e7452eed66316df9a9c3b22485dbcb88ac4a68e69c9230ce5e6e212f93cff6b5 backend/app.py
+02b77a87fe2cac772999e017898b02d8f0da702ed1b0ddd08229518af250736b backend/models.py
+87b1b374c7d8bf8bb94d82a6beca58185de1f53857c4c17d48db3201821af7ba backend/models.py
+c0d50c5728c5e0f91bfef4344d628bff7f44b2852c16f19f5a940344cfcb8baf backend/stats.py
+835328da53107ecff3db60c86a7599022b4116db7b9feb9a52912b68cbdaea7e frontend/alt_front.py
+d5768499923fcd5066906ced4f72fa97abc5c807f2e39933d8611398af5b420a frontend/alt_front.py

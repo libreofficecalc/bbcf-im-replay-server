@@ -63,6 +63,15 @@ current code to the end, checked against a recount of every rank from the files.
 
 No new services, no new packages, no open ports, no credentials stored anywhere.
 
+## Stages two and three and the exact times in one run: `deploy_unified.sh`
+
+The three sections below (second stage, third stage, exact match times, plus migration 014) are
+done by one script, in an order that reads the replay files once: `deploy/DEPLOY_CHECKLIST.md`
+says how to run it (`--dry-run` first, then `--yes`), what to expect and how long each step takes.
+It backs up the whole database first, skips what is already done, stops at the first error and
+writes the rollback commands to `/root/replay-server-unified/ROLLBACK.txt`. The sections below
+stay as the reference for what each step does.
+
 ## Second stage: UTC match times and the new website (not deployed yet)
 
 Everything after the first stage (`upgrade.sh`) is in this repository but not on the server: match
