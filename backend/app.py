@@ -302,6 +302,11 @@ def get_db_connection():
 
 
 
+# /get_replays answers as it always did: datetime_ is the recorder's own clock. Since migrations/006
+# the column holds the match time in UTC and the clock is kept in datetime_recorder (NULL for rows
+# still on the clock); the sites that read this route keep the values they already stored.
+OLD_TIME = "COALESCE(datetime_recorder, datetime_)"
+
 def build_query_conditions():
     filters = []
     values = []
@@ -314,7 +319,7 @@ def build_query_conditions():
     
     for column in COLUMNS:
         if column in request.args:
-            filters.append(f"{column} = ?")
+            filters.append(f"{OLD_TIME if column == 'datetime_' else column} = ?")
             values.append(request.args[column])
 
     #p1 and p2 are interchangeable
@@ -357,7 +362,7 @@ def query_replays(conn):
 
 
     query = f"""
-        SELECT filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner,
+        SELECT filename, {OLD_TIME} AS datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner,
                p1_steamid64, p2_steamid64, recorder_steamid64
         FROM replay_metadata
         {where_clause} 
