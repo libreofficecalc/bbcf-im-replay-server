@@ -24,7 +24,7 @@ KEEP = ("Content-Type", "Content-Disposition", "Cache-Control", "ETag", "Last-Mo
 def _file(name):
     resp = send_from_directory(WEB_DIR, name)
     # images never change (a week); the page's own code is checked again every 10 minutes (a 304 when unchanged)
-    resp.headers["Cache-Control"] = "public, max-age=%d" % (604800 if name.endswith((".png", ".ico")) else 600)
+    resp.headers["Cache-Control"] = "public, max-age=%d" % (604800 if name.endswith((".png", ".ico", ".webp")) else 600)
     return resp
 
 
@@ -61,9 +61,23 @@ def install(server):
     def site_index():
         return _file("index.html")
 
-    @server.route("/<any(app.css, app.js, favicon.ico, logo.png):name>")
+    @server.route("/<any(app.css, app.js, themes.css, themes.js, gamedata.js, favicon.ico, logo.png):name>")
     def site_file(name):
         return _file(name)
+
+    @server.route("/img/colors/<int:c>_<int:slot>.webp")
+    def site_colour(c, slot):
+        # each character in each of its 24 colours (tools/make_colour_sprites.py)
+        if not (0 <= c < 36 and 0 <= slot < 24):
+            abort(404)
+        return _file("img/colors/%d_%d.webp" % (c, slot))
+
+    @server.route("/img/stages/<int:stage>.webp")
+    def site_stage(stage):
+        # the stage pictures (tools/make_game_data.py); a stage without one is a 404
+        if not 0 <= stage < 256:
+            abort(404)
+        return _file("img/stages/%d.webp" % stage)
 
     @server.route("/chars/<int:c>.png")
     def site_portrait(c):

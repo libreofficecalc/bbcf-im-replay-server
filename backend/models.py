@@ -1,5 +1,6 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import DateTime
+from sqlalchemy.dialects.mysql import TINYINT, SMALLINT, MEDIUMINT, VARBINARY
 db = SQLAlchemy()
 
 class ReplayOrm(db.Model):
@@ -22,3 +23,23 @@ class ReplayOrm(db.Model):
         p1_level = db.Column(db.SmallInteger)
         p2_level = db.Column(db.SmallInteger)
         
+        # from the replay header (migrations/009, backend/replay_header.py); NULL = not known
+        stage = db.Column(TINYINT(unsigned=True))
+        bgm = db.Column(TINYINT(unsigned=True))
+        rounds_to_win = db.Column(TINYINT(unsigned=True))
+        round_time = db.Column(TINYINT(unsigned=True))
+        netplay = db.Column(TINYINT(unsigned=True))
+        p1_color = db.Column(TINYINT(unsigned=True))
+        p2_color = db.Column(TINYINT(unsigned=True))
+        p1_flags = db.Column(TINYINT(unsigned=True))
+        p2_flags = db.Column(TINYINT(unsigned=True))
+        rounds_played = db.Column(TINYINT(unsigned=True))
+        round_winners = db.Column(SMALLINT(unsigned=True))
+        round_frames = db.Column(VARBINARY(12))
+        match_frames = db.Column(MEDIUMINT(unsigned=True))
+        # the mod version that recorded it (migrations/013, backend/im_version.py); NULL = not sent
+        im_version = db.Column(SMALLINT(unsigned=True))
+
+
+HEADER_COLUMNS = ("stage", "bgm", "rounds_to_win", "round_time", "netplay", "p1_color", "p2_color",
+                  "p1_flags", "p2_flags", "rounds_played", "round_winners", "round_frames", "match_frames")

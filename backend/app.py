@@ -10,6 +10,9 @@ import sqlalchemy
 import mariadb
 from models import ReplayOrm
 from api_v2 import api_v2, record_summaries
+from replay_header import parse_header, match_time
+from models import HEADER_COLUMNS
+import im_version
 from web import web
 from sqlalchemy.exc import SQLAlchemyError
 from flask_limiter import Limiter
@@ -18,6 +21,7 @@ from flask_limiter.util import get_remote_address
 from pathlib import Path
 import gzip
 import re
+import time
 
 
 app = Flask(__name__)
@@ -49,16 +53,27 @@ from stats import stats
 app.register_blueprint(stats)
 from steam_profiles import steam
 app.register_blueprint(steam)
+app.register_blueprint(im_version.im_versions)
+
+
+@app.before_request
+def api_clock():
+    if request.path.startswith("/api/v2/"):
+        request.environ["api_started"] = time.perf_counter()
 
 
 @app.after_request
 def api_cache(resp):
     """GET answers of /api/v2 without their own Cache-Control: a replay search may be reused for a
     minute (new uploads keep coming), everything else (players, profiles, leaderboards) for five.
-    Going back, reopening a page or a second tab then costs the database nothing."""
+    Going back, reopening a page or a second tab then costs the database nothing.
+    Server-Timing: how long the server took (the browser's network panel shows it per call)."""
     if request.method == "GET" and resp.status_code == 200 and request.path.startswith("/api/v2/") \
             and "Cache-Control" not in resp.headers:
         resp.headers["Cache-Control"] = "public, max-age=%d" % (60 if request.path.startswith("/api/v2/replays") else 300)
+    started = request.environ.get("api_started")
+    if started is not None:
+        resp.headers["Server-Timing"] = "app;dur=%.1f" % ((time.perf_counter() - started) * 1000)
     return resp
 limiter.limit("120 per minute")(steam)   # a page asks for its players' names and avatars, then the ones still pending
 
@@ -125,6 +140,13 @@ def parse_replay_metadata(data,fname):
                 raw = int.from_bytes(data[at: at + 0x4], byteorder='little')
                 replay_metadata[side] = raw + 1 if 0 < raw < 40 else None
         replay_metadata['filename'] = fname
+        # stage, colours, match rules and rounds from the header (migrations/009): never fails
+        # an upload, a value it cannot trust stays NULL
+        try:
+                replay_metadata.update(parse_header(data))
+                replay_metadata['exact_utc'], replay_metadata['exact_tz'] = match_time(data)
+        except Exception as e:
+                print('header not parsed:', e)
                 
         print(replay_metadata)
         return replay_metadata
@@ -178,12 +200,18 @@ def db_insert(replay_metadata):
 #                        new_row = ReplayOrm(date_='2022-01-01', player_one = 't', filename = 'f2342werwer')
                         uploaded = datetime.now(timezone.utc).replace(tzinfo=None)
                         clock = replay_metadata['date1']
-                        try:
-                                utc, tz = utc_match_time(clock, uploaded, replay_metadata['recorder_steamid64'])
-                        except Exception as e:   # never lose an upload over the time zone
-                                print("utc_match_time:", e)
-                                utc, tz = clock, None
+                        # the file says the match's UTC time and the recorder's offset itself
+                        # (replay_header.match_time, true of every replay checked); the estimate
+                        # from the upload time is only for a file whose two stamps disagree
+                        utc, tz = replay_metadata.get('exact_utc'), replay_metadata.get('exact_tz')
+                        if utc is None or tz is None:
+                                try:
+                                        utc, tz = utc_match_time(clock, uploaded, replay_metadata['recorder_steamid64'])
+                                except Exception as e:   # never lose an upload over the time zone
+                                        print("utc_match_time:", e)
+                                        utc, tz = clock, None
                         replay_metadata['date1'] = utc   # the summaries (months, last played) count UTC too
+                        replay_metadata['recorder_tz'] = tz   # None: date1 is the recorder's clock (no hour of the day for profiles)
                         new_row = ReplayOrm(
                                 datetime_ = utc,
                                 datetime_recorder = clock,
@@ -200,7 +228,9 @@ def db_insert(replay_metadata):
                                 recorder_steamid64 = replay_metadata['recorder_steamid64'],
                                 p1_level = replay_metadata['p1_level'],
                                 p2_level = replay_metadata['p2_level'],
-                                upload_datetime_ = uploaded
+                                upload_datetime_ = uploaded,
+                                im_version = replay_metadata.get('im_version'),
+                                **{k: replay_metadata.get(k) for k in HEADER_COLUMNS}
                                 )
                         db.session.add(new_row)
                         db.session.commit()
@@ -213,6 +243,7 @@ def db_insert(replay_metadata):
                                         for attempt in range(3):
                                                 try:
                                                         record_summaries(conn.cursor(), replay_metadata)
+                                                        im_version.record(conn.cursor(), replay_metadata.get('im_version'), uploaded)
                                                         conn.commit()
                                                         break
                                                 except mariadb.Error as e:
@@ -240,6 +271,9 @@ def upload_file():
         fname = get_hashed_filename(data)
 #        md5 = fsave_data(data)
         replay_metadata = parse_replay_metadata(data,fname)
+        # the mod version that recorded it (9.0 on, a header: the body is the same for every
+        # server); anything implausible is stored as no version, never fails the upload
+        replay_metadata['im_version'] = im_version.parse(request.headers.get(im_version.HEADER))
         #This is like this currently cause the hook currently triggers twice(?) per match per player, the first trigger is invalid, so I need the second one to work
         #db_insert(replay_metadata)
         if db_insert(replay_metadata):
@@ -268,6 +302,11 @@ def get_db_connection():
 
 
 
+# /get_replays answers as it always did: datetime_ is the recorder's own clock. Since migrations/006
+# the column holds the match time in UTC and the clock is kept in datetime_recorder (NULL for rows
+# still on the clock); the sites that read this route keep the values they already stored.
+OLD_TIME = "COALESCE(datetime_recorder, datetime_)"
+
 def build_query_conditions():
     filters = []
     values = []
@@ -280,7 +319,7 @@ def build_query_conditions():
     
     for column in COLUMNS:
         if column in request.args:
-            filters.append(f"{column} = ?")
+            filters.append(f"{OLD_TIME if column == 'datetime_' else column} = ?")
             values.append(request.args[column])
 
     #p1 and p2 are interchangeable
@@ -323,7 +362,7 @@ def query_replays(conn):
 
 
     query = f"""
-        SELECT filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner,
+        SELECT filename, {OLD_TIME} AS datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner,
                p1_steamid64, p2_steamid64, recorder_steamid64
         FROM replay_metadata
         {where_clause} 

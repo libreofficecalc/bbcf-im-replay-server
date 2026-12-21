@@ -7,6 +7,7 @@ Endpoints (GET, JSON unless noted):
   /api/v2/replays            replays matching any combination of filters, newest first, by pages
   /api/v2/players            players by name (every name a Steam account has used)
   /api/v2/players/<id>       one player: names, characters played, wins, levels, last played
+                             (404 {"error": "player_not_found"}: no replay of theirs on the database)
   /api/v2/players/<id>/replays?character=<c>
                              every replay of a player on a character in one answer (compact rows)
   /api/v2/characters/<toon>/players
@@ -34,13 +35,17 @@ import gzip, io, os, re, tarfile
 import mariadb
 
 from credentials.config import Config
+from replay_header import round_list
+from im_version import text as im_version_text
 
 api_v2 = Blueprint("api_v2", __name__)
 
 MAX_LIMIT = 500
 COUNT_CAP = 10000   # "10,000+": a count never reads more than this
 COLUMNS = ("filename, datetime_, upload_datetime_, p1, p1_toon, p2, p2_toon, recorder, winner, "
-           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz")
+           "p1_steamid64, p2_steamid64, recorder_steamid64, p1_level, p2_level, recorder_tz, "
+           "stage, bgm, rounds_to_win, round_time, netplay, p1_color, p2_color, p1_flags, p2_flags, "
+           "rounds_played, round_winners, round_frames, match_frames, im_version")
 
 
 # No API query may run longer than this: a search too broad for the indexes is refused (503)
@@ -69,11 +74,20 @@ def close_connections(_error):
             pass
 
 
-@api_v2.errorhandler(mariadb.Error)
+@api_v2.app_errorhandler(mariadb.Error)   # every blueprint (stats.py, steam_profiles.py too): a timeout is a 503, not a 500
 def database_error(e):
     if getattr(e, "errno", None) == 1969:   # max_statement_time exceeded
         return jsonify({"error": "this search takes too long: add a player or a character"}), 503
     return jsonify({"error": "database error"}), 500
+
+
+def player_not_found():
+    """The answer for an account with nothing on the database (no replay of theirs was ever
+    uploaded): 404 with {"error": "player_not_found"}. Its own code so the website and the mod can
+    tell "this player has no replays here yet" from a server that failed (500/503, {"error": ...}
+    with another text) and from a missing endpoint (404 without that code). "message" keeps the
+    text servers before this one sent (in an HTML 404 page), which older mods look for."""
+    return jsonify({"error": "player_not_found", "message": "no replays of this player"}), 404
 
 
 def arg_int(name, lo=None, hi=None):
@@ -116,6 +130,19 @@ def row_out(r):
     for k in ("p1_steamid64", "p2_steamid64", "recorder_steamid64"):
         if d.get(k) is not None:
             d[k] = str(d[k])   # 64-bit ids lose digits as JSON numbers in JavaScript
+    # header fields (migrations/009): rounds as one string, Stylish as a flag; NULL stays null.
+    # "rounds" is "<winner>:<frames>,..." per round (winner 1 or 2, 0 a draw), not a JSON list:
+    # the mod's replay list reader (ReplayDb::ParseReplays, every released version) reads each
+    # row's values as scalars and loses the rest of the page on a nested list.
+    if "round_frames" in d:
+        rl = round_list(d.pop("rounds_played", None), d.pop("round_winners", None), d.pop("round_frames", None))
+        d["rounds"] = None if rl is None else ",".join("%d:%d" % (r["winner"] or 0, r["frames"]) for r in rl)
+    for side in ("p1", "p2"):
+        if f"{side}_flags" in d:
+            f = d.pop(f"{side}_flags")
+            d[f"{side}_stylish"] = None if f is None else bool(f & 0x02)
+    if "im_version" in d:   # the mod version that recorded it, "9.0" (migrations/013); null = not sent
+        d["im_version"] = im_version_text(d["im_version"])
     return d
 
 
@@ -149,6 +176,13 @@ def replays():
       from, to                    match date (local time of the recorder)
       uploaded_from, uploaded_to  upload date
       recorder=<steamid64>        who uploaded it
+      recorder_name=<text>        who uploaded it, by name (any name the account used)
+      stage=<id>                  stage id (from the replay header; replays not read yet never match)
+      rounds_to_win=<1-5>         the match's rounds to win (2 = the usual first to 2)
+      netplay=0|1                 1 online, 0 local versus on one PC
+      round_time=<0-99>           the round timer in seconds (99 the usual, 0 no timer)
+      stylish=0|1                 the searched side played with Stylish controls (1) or not (0);
+                                  with no player, name or character: 1 either side did, 0 neither
     Order: sort=newest|oldest (match date) or uploaded (newest upload first). Pages: limit (max
     500), then cursor=<next_cursor of the previous page>. count=1 adds the number of matches
     (up to 10000, then count_capped)."""
@@ -167,6 +201,12 @@ def replays():
     date_from, date_to = arg_date("from"), arg_date("to")
     up_from, up_to = arg_date("uploaded_from"), arg_date("uploaded_to")
     recorder = arg_int("recorder", 0)
+    stage = arg_int("stage", 0, 255)
+    rounds_to_win = arg_int("rounds_to_win", 1, 5)
+    netplay = arg_int("netplay", 0, 1)
+    round_time = arg_int("round_time", 0, 255)
+    stylish = arg_int("stylish", 0, 1)
+    recorder_name = (request.args.get("recorder_name") or "").strip()
     sort = arg_choice("sort", ("newest", "oldest", "uploaded"), "newest")
     limit = arg_int("limit", 1, MAX_LIMIT) or 100
     cursor = request.args.get("cursor")
@@ -188,7 +228,8 @@ def replays():
         return [r["steamid64"] for r in cur.fetchall()]
     name_ids = ids_named(name) if name else None
     opp_name_ids = ids_named(opp_name) if opp_name else None
-    if name_ids == [] or opp_name_ids == []:
+    recorder_ids = ids_named(recorder_name) if recorder_name and recorder is None else None
+    if name_ids == [] or opp_name_ids == [] or recorder_ids == []:
         conn.close()
         return jsonify({"replays": [], "next_cursor": None, **({"count": 0, "count_capped": False} if want_count else {})})
     sided = player is not None or character is not None or name_ids is not None or opponent is not None or \
@@ -228,6 +269,8 @@ def replays():
             w.append(f"p{other}_level >= ?"); v.append(opp_min_level)
         if opp_max_level is not None:
             w.append(f"p{other}_level <= ?"); v.append(opp_max_level)
+        if stylish is not None:   # p<n>_flags bit 1: Stylish controls (the replay header)
+            w.append(f"(p{me}_flags & 2) {'<>' if stylish else '='} 0")
         return w, v
 
     common, cv = [], []
@@ -249,6 +292,13 @@ def replays():
             common.append(f"{col} <= ?"); cv.append(hi)
     if recorder is not None:
         common.append("recorder_steamid64 = ?"); cv.append(recorder)
+    elif recorder_ids is not None:
+        common.append(f"recorder_steamid64 IN ({','.join('?' * len(recorder_ids))})"); cv += recorder_ids
+    if stylish is not None and not sided:
+        common.append("((p1_flags & 2) <> 0 OR (p2_flags & 2) <> 0)" if stylish else "(p1_flags & 2) = 0 AND (p2_flags & 2) = 0")
+    for col, val in (("stage", stage), ("rounds_to_win", rounds_to_win), ("netplay", netplay), ("round_time", round_time)):
+        if val is not None:
+            common.append(f"{col} = ?"); cv.append(val)
     page, pv = [], []
     if cursor:
         when, fname = decode_cursor(cursor)
@@ -302,7 +352,28 @@ def replays():
     more = len(rows) > limit
     rows = rows[:limit]
     out = {"replays": [row_out(r) for r in rows], "next_cursor": encode_cursor(rows[-1], sort_col) if more and rows else None}
-    if want_count:
+    simple = player is not None and side == "any" and name_ids is None and opp_name_ids is None and result == "any" \
+        and winner is None and p1c is None and p2c is None and recorder is None \
+        and all(v is None for v in (min_level, max_level, opp_min_level, opp_max_level, date_from, date_to, up_from, up_to,
+                                    stage, rounds_to_win, netplay, round_time, stylish, recorder_ids)) \
+        and not (opponent is not None and opp_char is not None)
+    if want_count and simple:
+        # A player's games (on a character, against a character or against one account) are in
+        # the summaries already: no second pass over their index range, which on a cold cache
+        # costs as much as the page itself (the profile's matchup and opponent links ask this).
+        if opponent is not None:
+            sql, v = "SELECT SUM(games) FROM player_opponents WHERE steamid64 = ? AND opp_steamid64 = ?", [player, opponent]
+        elif opp_char is not None:
+            sql, v = "SELECT SUM(games) FROM player_matchups WHERE steamid64 = ? AND opp_toon = ?", [player, opp_char]
+        else:
+            sql, v = "SELECT SUM(replays) FROM player_characters WHERE steamid64 = ?", [player]
+        if character is not None:
+            sql += " AND toon = ?"; v.append(character)
+        cur.execute(sql, v)
+        total = int(list(cur.fetchone().values())[0] or 0)
+        out["count"] = min(total, COUNT_CAP)
+        out["count_capped"] = total > COUNT_CAP
+    elif want_count:
         # One UNION (not a sum of the two sides): a mirror match must count once.
         cparts, cparams = [], []
         for me in sides:
@@ -377,7 +448,7 @@ def player(steamid64):
     p = cur.fetchone()
     if not p:
         conn.close()
-        abort(404, "no replays of this player")
+        return player_not_found()
     cur.execute("SELECT toon, replays, wins, max_level, last_level, last_played FROM player_characters WHERE steamid64 = ? ORDER BY replays DESC", (steamid64,))
     chars = [{"character": r["toon"], "replays": r["replays"], "wins": r["wins"], "max_level": r["max_level"], "last_level": r["last_level"],
               "last_played": r["last_played"].strftime("%Y-%m-%d %H:%M:%S") if r["last_played"] else None} for r in cur.fetchall()]
@@ -453,6 +524,8 @@ def filenames():
 
 # ---- kept up to date by the upload endpoint (app.py calls this after a new replay is stored)
 
+RIVALRY_MIN_GAMES = 50   # player_rivalries holds the pairs with at least this many games (migration 012)
+
 def record_summaries(cur, m):
     """One new replay: the players, their names and per-character summaries. m = the metadata
     dict of parse_replay_metadata plus p1_level / p2_level."""
@@ -489,6 +562,56 @@ def record_summaries(cur, m):
                     "ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), ranked_games = ranked_games + VALUES(ranked_games), "
                     "ranked_wins = ranked_wins + VALUES(ranked_wins), last_played = GREATEST(last_played, VALUES(last_played))",
                     (sid, m[f"p{side}_toon"], m[f"p{3 - side}_toon"], won, ranked, won * ranked, when))
+        # profile pages (migration 010): the opponent's account, and the hour when the UTC time is known
+        opp = m[f"p{3 - side}_steamid64"]
+        if opp and opp != sid:
+            cur.execute("INSERT INTO player_opponents (steamid64, toon, opp_steamid64, games, wins, last_played) VALUES (?, ?, ?, 1, ?, ?) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), last_played = GREATEST(last_played, VALUES(last_played))",
+                        (sid, m[f"p{side}_toon"], opp, won, when))
+        # rank and results per day (migration 011): the profile's rank chart and "first reached"
+        if when:
+            at = when if level is not None else None
+            cur.execute("INSERT INTO player_rank_days (steamid64, toon, day, games, wins, last_level, last_at, max_level, max_level_at) "
+                        "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE games = games + 1, wins = wins + VALUES(wins), "
+                        # in this order: each one reads the columns after it as they were
+                        "last_level = IF(VALUES(last_level) IS NOT NULL AND (last_at IS NULL OR VALUES(last_at) >= last_at), VALUES(last_level), last_level), "
+                        "last_at = IF(VALUES(last_level) IS NOT NULL AND (last_at IS NULL OR VALUES(last_at) >= last_at), VALUES(last_at), last_at), "
+                        "max_level_at = IF(VALUES(max_level) IS NULL, max_level_at, IF(max_level IS NULL OR VALUES(max_level) > max_level, VALUES(max_level_at), "
+                        "IF(VALUES(max_level) = max_level, LEAST(max_level_at, VALUES(max_level_at)), max_level_at))), "
+                        "max_level = IF(VALUES(max_level) IS NULL, max_level, GREATEST(COALESCE(max_level, 0), VALUES(max_level)))",
+                        (sid, m[f"p{side}_toon"], when.date(), won, level, at, level, at))
+        if m.get("recorder_tz") is not None and when and (opp != sid or side == 1):
+            cur.execute("INSERT INTO player_hours (steamid64, toon, hour, games) VALUES (?, ?, ?, 1) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1", (sid, m[f"p{side}_toon"], when.hour))
+    # match-setting favourites (migration 012): each side, 0 for a player without a Steam ID
+    for side in sorted((1, 2), key=lambda s: (m[f"p{s}_steamid64"] or 0, s)):
+        sid, toon = m[f"p{side}_steamid64"] or 0, m[f"p{side}_toon"]
+        flags = m.get(f"p{side}_flags")
+        tastes = [(1, m.get("stage"), 0), (2, m.get("bgm"), 0), (4, m.get("netplay"), 0),
+                  (3, toon, m.get(f"p{side}_color")), (5, toon, None if flags is None else (flags & 2) >> 1)]
+        for kind, k1, k2 in tastes:
+            if k1 is None or k2 is None or not 0 <= k1 <= 255:
+                continue
+            cur.execute("INSERT INTO player_tastes (steamid64, kind, k1, k2, games) VALUES (?, ?, ?, ?, 1) "
+                        "ON DUPLICATE KEY UPDATE games = games + 1", (sid, kind, k1, k2))
+    # rivalries (migration 012): a pair already in the table counts up; a pair not in it yet is
+    # added when player_opponents (updated above) says it reached RIVALRY_MIN_GAMES
+    a, b = m["p1_steamid64"] or 0, m["p2_steamid64"] or 0
+    if a and b and a != b:
+        a_won = 1 if winner_side == (0 if a < b else 1) else 0
+        b_won = 1 if winner_side == (1 if a < b else 0) else 0
+        a, b = min(a, b), max(a, b)
+        cur.execute("UPDATE player_rivalries SET games = games + 1, a_wins = a_wins + ?, b_wins = b_wins + ?, "
+                    "last_played = GREATEST(COALESCE(last_played, ?), ?) WHERE a = ? AND b = ?",
+                    (a_won, b_won, m["date1"], m["date1"], a, b))
+        if cur.rowcount == 0:
+            cur.execute("INSERT INTO player_rivalries (a, b, games, a_wins, b_wins, last_played) "
+                        "SELECT ?, ?, g, aw, bw, lp FROM (SELECT SUM(IF(steamid64 = ?, games, 0)) g, "
+                        "SUM(IF(steamid64 = ?, wins, 0)) aw, SUM(IF(steamid64 = ?, wins, 0)) bw, MAX(last_played) lp "
+                        "FROM player_opponents WHERE (steamid64 = ? AND opp_steamid64 = ?) OR (steamid64 = ? AND opp_steamid64 = ?)) s "
+                        "WHERE g >= ? ON DUPLICATE KEY UPDATE games = VALUES(games), a_wins = VALUES(a_wins), "
+                        "b_wins = VALUES(b_wins), last_played = VALUES(last_played)",
+                        (a, b, a, a, b, a, b, b, a, RIVALRY_MIN_GAMES))
     # the player who uploaded it (migration 006): their row was just written above when they played in it
     if m.get("recorder_steamid64"):
         cur.execute("UPDATE players SET uploads = uploads + 1 WHERE steamid64 = ?", (m["recorder_steamid64"],))

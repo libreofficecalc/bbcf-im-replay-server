@@ -26,6 +26,18 @@ app.title = "BBCF IM replay database (legacy)"
 front = app.server
 import website  # noqa: E402  (frontend/website.py, next to this file)
 website.install(front)
+
+
+def _old_root(name):
+    # looked up when asked: Dash adds its own routes under /legacy/
+    return lambda: front.view_functions["/legacy/" + name]()
+
+
+# The page's data calls at their old address (the root), for scripts that called them there and
+# for a page left open from before the move: the same answers as under /legacy/.
+for _name, _methods in (("_dash-layout", ["GET"]), ("_dash-dependencies", ["GET"]),
+                        ("_dash-update-component", ["POST"])):
+    front.add_url_rule("/" + _name, endpoint="old-root" + _name, view_func=_old_root(_name), methods=_methods)
 WARNING_TEXT2 = "datetime_ is the local time where the replay was recorded. upload_datetime_ is the time in UTC-4 when the replay was uploaded."
 WARNING_TEXT = "Showing latest 50 replays by upload time"
 VIDEO_EXPLANATION_URL = "https://youtu.be/oVJ-JNeJBVo"
@@ -235,7 +247,7 @@ def query_page(conn, page_num, start_date, end_date, p1, p1_steamid64, p1_toon):
         except (ValueError, TypeError):
             pass  # non-numeric input, skip this filter
 
-    order_clause = "ORDER BY upload_datetime_ DESC, datetime_ DESC"
+    order_clause = "ORDER BY upload_datetime_ DESC, replay_metadata.datetime_ DESC"
 
     # For LIKE without a date range: ignore idx_sort to avoid 1M random-I/O lookups
     # (sequential table scan + filesort is faster for wildcard searches)
@@ -249,8 +261,10 @@ def query_page(conn, page_num, start_date, end_date, p1, p1_steamid64, p1_toon):
     else:
         limit_clause = f"LIMIT {PAGE_SIZE} OFFSET {page_num * PAGE_SIZE}"
 
+    # datetime_ shown as the recorder's clock, as the page says (migrations/006 moved the column to UTC
+    # and kept the clock in datetime_recorder); the table's own column is still the one filtered and sorted
     base_query = f"""SELECT
-                                datetime_,
+                                COALESCE(datetime_recorder, datetime_) AS datetime_,
                                 p1,
                                 p1_toon,
                                 p2,
