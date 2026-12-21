@@ -89,8 +89,12 @@ def ref_query(f):
         if 'p2_character' in f and r['p2_toon'] != f['p2_character']: continue
         if 'winner' in f and r['winner'] != f['winner'] - 1: continue
         if not sided:
-            if 'min_level' in f and not (r['p1_level'] is not None and r['p2_level'] is not None and r['p1_level'] >= f['min_level'] and r['p2_level'] >= f['min_level']): continue
-            if 'max_level' in f and not (r['p1_level'] is not None and r['p2_level'] is not None and r['p1_level'] <= f['max_level'] and r['p2_level'] <= f['max_level']): continue
+            # side 1 within min/max_level, side 2 within opponent_min/max_level (the list's left and right)
+            bad = False
+            for key, col in (('min_level', 1), ('max_level', 1), ('opponent_min_level', 2), ('opponent_max_level', 2)):
+                lv = r['p%d_level' % col]
+                if key in f and (lv is None or (lv < f[key] if 'min' in key else lv > f[key])): bad = True
+            if bad: continue
         if 'from' in f and (r['datetime_'] is None or r['datetime_'] < f['from']): continue
         if 'to' in f and (r['datetime_'] is None or r['datetime_'] > f['to']): continue
         if 'recorder' in f and r['recorder_steamid64'] != f['recorder']: continue

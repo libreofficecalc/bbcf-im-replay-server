@@ -50,6 +50,12 @@ import collections, concurrent.futures, datetime, gzip, os, struct, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import mariadb
 from credentials.config import Config
+
+# The server's config gives the folder relative to the backend's working directory
+# ("../replays"); this tool runs from the deploy's work folder, so resolve it against backend/.
+_BACKEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend")
+UPLOAD_DIR = Config.UPLOAD_FOLDER if os.path.isabs(Config.UPLOAD_FOLDER) \
+    else os.path.normpath(os.path.join(_BACKEND_DIR, Config.UPLOAD_FOLDER))
 from replay_header import parse_header, match_time, HEADER_SIZE
 from models import HEADER_COLUMNS
 
@@ -81,7 +87,7 @@ CURSOR_FILE = "backfill_times.cursor" if times else "backfill_header.cursor"
 
 
 def read_header(fname):
-    path = os.path.join(Config.UPLOAD_FOLDER, fname + ".gz")
+    path = os.path.join(UPLOAD_DIR, fname + ".gz")
     try:
         with gzip.open(path, "rb") as f:
             return f.read(HEADER_SIZE)

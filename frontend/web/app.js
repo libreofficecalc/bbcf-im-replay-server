@@ -178,7 +178,8 @@ function route() {
   const [path, query] = h.split("?");
   return { parts: path.split("/").filter(Boolean), params: Object.fromEntries(new URLSearchParams(query || "")) };
 }
-const go = (path, params) => { location.hash = "#" + path + qs(params || {}); };
+// The same address again (Search on an unchanged search) fires no hashchange: render it anyway.
+const go = (path, params) => { const h = "#" + path + qs(params || {}); if (location.hash === h) render(); else location.hash = h; };
 const view = () => $("#view");
 // Every render() is numbered. A page's code that waited for the server checks that its render is
 // still the current one (current(tok)) before writing: an answer that arrives after the visitor
@@ -262,7 +263,7 @@ function playerMenu(id, name, withProfile, character) {
 let openPop = null;
 function closePops() { if (openPop) { openPop.remove(); openPop = null; } document.querySelectorAll(".pick.open, .fb-char.open, .fb-more.open").forEach(p => p.classList.remove("open")); }
 // (a rank list opened from inside a panel is a pop of its own: a click in it keeps the panel)
-document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, .fb-char, #rfb, .rankbox, .rlist")) closePops(); });
+document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, .fb-char, #rfb, #rgo, .rankbox, .rlist")) closePops(); });
 function placePop(pop, anchor) {
   const r = anchor.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left + scrollX, scrollX + innerWidth - pop.offsetWidth - 8)) + "px";
@@ -1759,7 +1760,13 @@ async function pageReplays(p) {
     <div class="footbar"><span id="rcount"></span><span class="pager" id="rpager"></span></div>`;
   view().querySelectorAll(".fb-chip").forEach(b => b.addEventListener("click", () => set(chips[+b.dataset.i][1])));
   $("#rfb").addEventListener("click", () => openMoreFilters(f, set));
-  const run = () => set({ name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name });
+  // Search with "More filters" still open applies the panel too: a rank picked there and then
+  // Search (not Apply) used to be thrown away with the panel, and the same search ran again.
+  const run = () => {
+    const typed = { name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name };
+    if (openPop && openPop.classList.contains("morepop") && openPop.applyFilters) return openPop.applyFilters(typed);
+    set(typed);
+  };
   $("#rgo").addEventListener("click", run);
   [["rpn", "player", "pname", "name"], ["ron", "opponent", "oname", "opponent_name"]].forEach(([id, key, nameKey, typedKey]) => {
     const box = $("#" + id);
@@ -1789,10 +1796,11 @@ async function pageReplays(p) {
   if (f.winner) q.result = f.winner;
   if (f.min_level) q.min_level = f.min_level;
   if (f.opponent_min_level) q.opponent_min_level = f.opponent_min_level;
-  if (f.from) q.from = f.from;
-  if (f.to) q.to = f.to + " 23:59:59";
-  if (f.uploaded_from) q.uploaded_from = f.uploaded_from;
-  if (f.uploaded_to) q.uploaded_to = f.uploaded_to + " 23:59:59";
+  // The dates are the visitor's days, as the list shows them; the database's times are UTC.
+  if (f.from) q.from = utcBound(f.from, false);
+  if (f.to) q.to = utcBound(f.to, true);
+  if (f.uploaded_from) q.uploaded_from = utcBound(f.uploaded_from, false);
+  if (f.uploaded_to) q.uploaded_to = utcBound(f.uploaded_to, true);
   if (f.stage >= 0) q.stage = f.stage;
   if (f.netplay) q.netplay = f.netplay;
   if (f.rounds >= 0) q.rounds_to_win = f.rounds;
@@ -1918,14 +1926,18 @@ function openMoreFilters(f, set) {
   bindRankPick("mfl1", v => { lv.a = v; showRank("mfl1", v); });
   bindRankPick("mfl2", v => { lv.b = v; showRank("mfl2", v); });
   const val = id => $("#" + id).value.trim();
-  const apply = () => {
+  const apply = (extra) => {
     const ok = ["mfd1", "mfd2", "mfu1", "mfu2"].every(id => !val(id) || isDate(val(id)));
     if (!ok) return;
+    // Read the panel first: closePops removes it, and every val() after that threw (TypeError on
+    // a null element), so no More filters change ever reached the search before 9.0.1.
+    const ch = { ...(extra || {}), winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
+      uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") };
     closePops();
-    set({ winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
-      uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") });
+    set(ch);
   };
-  $("#mfgo").addEventListener("click", apply);
+  $("#mfgo").addEventListener("click", () => apply());
+  pop.applyFilters = apply;
   $("#mfreset").addEventListener("click", () => {
     pop.querySelectorAll("select").forEach(s => { s.value = ""; });
     pop.querySelectorAll('input[type="date"], #mfu').forEach(i => { i.value = ""; });
@@ -1937,6 +1949,13 @@ function openMoreFilters(f, set) {
 // Match times: datetime_ is UTC once the server knows the recorder's offset (recorder_tz); with it
 // NULL it is the recorder's own clock. Rows from before the UTC change (no recorder_tz at all):
 // the offset is estimated from the upload time, as the server does.
+// A day of the visitor's (YYYY-MM-DD) as the UTC time it starts or ends at, for the API's
+// from/to: "played on 1 March" then lists what the rows show as 1 March, wherever the visitor is.
+function utcBound(day, end) {
+  const [y, m, d] = day.split("-").map(Number);
+  const t = end ? new Date(y, m - 1, d, 23, 59, 59) : new Date(y, m - 1, d, 0, 0, 0);
+  return t.toISOString().slice(0, 19).replace("T", " ");
+}
 function matchWhen(r) {
   let t = parseUtc(r.datetime_);
   if (t == null) return { d: "-", t: "", tip: "" };

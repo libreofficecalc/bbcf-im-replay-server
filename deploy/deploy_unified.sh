@@ -18,7 +18,7 @@
 #      once for its header (stage, colours, rules...) and its exact match time
 #   7  migrations 010 and 012 in full (opponents, rivalries, match-setting favourites)
 #   8  tools/rebuild_time_summaries.sql (everything counted by match time, incl. 011's table)
-#   9  migration 014 (indexes for the rarer filters)
+#   9  migrations 014, 015 and 016 (indexes for the rarer filters)
 #  10  new website (frontend) + frontend restart
 #  11  checks against the local endpoints, and the rollback commands
 #
@@ -89,14 +89,18 @@ has_index() { [ "$(q "SELECT COUNT(*) FROM information_schema.statistics WHERE t
 # Every SQL file runs with no statement time limit and READ COMMITTED (reading the replay table
 # takes no row locks, so uploads keep going); a lock wait (an upload or the website holding the
 # table) is retried, anything else stops the script.
-PRE="SET SESSION max_statement_time = 0; SET SESSION lock_wait_timeout = 30; SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;"
+# innodb_snapshot_isolation (MariaDB 11.6+, ON by default) aborts a long INSERT ... SELECT with
+# error 1020 "Record has changed since last read" when a live upload updates the same summary
+# table meanwhile (the new backend is already running by then). Off for this session only, as
+# before 11.6; the fill's ON DUPLICATE KEY UPDATE writes whole counts, so nothing is lost.
+PRE="SET SESSION max_statement_time = 0; SET SESSION lock_wait_timeout = 30; SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; SET SESSION innodb_snapshot_isolation = OFF;"
 run_sql() {   # run_sql <label> <file or - for stdin text in $SQLTEXT>
   local label=$1 f=$2 n=0 err="$STATE/work/sql.err" t=$SECONDS
   while :; do
     if { echo "$PRE"; if [ "$f" = - ]; then printf '%s\n' "$SQLTEXT"; else cat "$f"; fi; } | sql 2> "$err"; then
       ok "$label in $(secs $((SECONDS - t)))"; return 0
     fi
-    if grep -qiE "lock wait timeout|deadlock" "$err" && [ $n -lt 5 ]; then
+    if grep -qiE "lock wait timeout|deadlock|record has changed since last read" "$err" && [ $n -lt 5 ]; then
       n=$((n + 1)); warn "$label: the table was busy, trying again in 20 s ($n/5)"; sleep 20; continue
     fi
     cat "$err"; die "$label failed"
@@ -168,7 +172,7 @@ curl -s -o /dev/null --max-time 10 "$FURL/" || { FRONT_OK=0; warn "the website d
 PY=$(pick_python)
 (cd "$APP/backend" && $PY -c "import mariadb, credentials.config" 2>/dev/null) \
   || die "'$PY' cannot import mariadb and the app's credentials/config.py (set PYTHON=/path/to/the/backend's/python3)"
-UPLOADS=$(cd "$APP/backend" && $PY -c "from credentials.config import Config; print(Config.UPLOAD_FOLDER)")
+UPLOADS=$(cd "$APP/backend" && $PY -c "import os; from credentials.config import Config; print(os.path.abspath(Config.UPLOAD_FOLDER))")   # relative to backend/ on the server
 [ -d "$UPLOADS" ] || die "the upload folder from credentials/config.py ($UPLOADS) is not a folder"
 DATADIR=$(q "SELECT @@datadir")
 ROWS=$(q "SELECT COUNT(*) FROM replay_metadata")
@@ -203,7 +207,7 @@ say "   1 backup (database + code)               2 migrations 006 007 008 009 01
 say "   3 backfill_utc.py                        4 summary tables of 010 011 012 (empty)"
 say "   5 new backend + restart                  6 backfill_header.py --times (header + exact times)"
 say "   7 migrations 010 012 (fills)             8 rebuild_time_summaries.sql"
-say "   9 migration 014                         10 new website + restart        11 checks"
+say "   9 migrations 014 015 016                10 new website + restart        11 checks"
 if [ $DRY = 0 ] && [ $YES = 0 ]; then
   read -r -p "Run every pending step now? [y/N] " a </dev/tty
   [[ "$a" =~ ^[Yy] ]] || { say "Nothing changed."; exit 0; }
@@ -223,7 +227,7 @@ A) The old code only (seconds; enough in almost every case: the old code works w
    (the old code's /get_replays then shows the UTC match times, not the recorder's clock, until B)
 
 B) Also the database schema, keeping every upload since (after A; online, minutes):
-   cd $SRC/migrations && for f in undo_014 undo_013 undo_012 undo_011 undo_010 undo_009 undo_008 undo_006; do $MYSQL $DB < \$f.sql || break; done
+   cd $SRC/migrations && for f in undo_016 undo_015 undo_014 undo_013 undo_012 undo_011 undo_010 undo_009 undo_008 undo_006; do $MYSQL $DB < \$f.sql || break; done
 
 C) Everything exactly as before the deploy (after A and B; uploads since the backup are lost):
    gunzip -c $DUMPFILE | $MYSQL $DB
@@ -335,6 +339,18 @@ s_014() {
   run_sql 014_rule_indexes "$SRC/migrations/014_rule_indexes.sql"
 }
 
+d_015() { has_index replay_metadata idx_levels2 && has_index replay_metadata idx_matchup_upload && has_index replay_metadata idx_round_time; }
+s_015() {
+  if [ "$1" = describe ]; then say "   $MYSQL $DB < migrations/015_level_index.sql   (three indexes online, a few minutes)"; return; fi
+  run_sql 015_level_index "$SRC/migrations/015_level_index.sql"
+}
+
+d_016() { has_index replay_metadata idx_stage; }
+s_016() {
+  if [ "$1" = describe ]; then say "   $MYSQL $DB < migrations/016_stage_index.sql   (one index online, seconds)"; return; fi
+  run_sql 016_stage_index "$SRC/migrations/016_stage_index.sql"
+}
+
 same() { cmp -s "$1" "$2"; }
 d_backend() {
   local f; for f in $NEW_BACKEND; do same "$SRC/backend/$f" "$APP/backend/$f" || return 1; done
@@ -365,6 +381,8 @@ step times    "6  Header columns + exact match times"            "~30-45 min"   
 step fills    "7  Opponents, rivalries, favourites (010, 012)"   "~10-20 min"        -         s_fills
 step rebuild  "8  Summaries by match time"                       "1-7 min"           -         s_rebuild
 step m014     "9  Rule indexes (014)"                            "a few minutes"     d_014     s_014
+step m015     "9b Search indexes (015)"                         "a few minutes"     d_015     s_015
+step m016     "9c Stage index (016)"                            "seconds"           d_016     s_016
 step frontend "10 New website"                                   "seconds"           d_frontend s_frontend nomark
 
 # ---- 11. checks ------------------------------------------------------------------------------
