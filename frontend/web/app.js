@@ -178,7 +178,8 @@ function route() {
   const [path, query] = h.split("?");
   return { parts: path.split("/").filter(Boolean), params: Object.fromEntries(new URLSearchParams(query || "")) };
 }
-const go = (path, params) => { location.hash = "#" + path + qs(params || {}); };
+// The same address again (Search on an unchanged search) fires no hashchange: render it anyway.
+const go = (path, params) => { const h = "#" + path + qs(params || {}); if (location.hash === h) render(); else location.hash = h; };
 const view = () => $("#view");
 // Every render() is numbered. A page's code that waited for the server checks that its render is
 // still the current one (current(tok)) before writing: an answer that arrives after the visitor
@@ -262,7 +263,7 @@ function playerMenu(id, name, withProfile, character) {
 let openPop = null;
 function closePops() { if (openPop) { openPop.remove(); openPop = null; } document.querySelectorAll(".pick.open, .fb-char.open, .fb-more.open").forEach(p => p.classList.remove("open")); }
 // (a rank list opened from inside a panel is a pop of its own: a click in it keeps the panel)
-document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, .fb-char, #rfb, .rankbox, .rlist")) closePops(); });
+document.addEventListener("mousedown", e => { if (openPop && !openPop.contains(e.target) && !e.target.closest(".pick, .fb-char, #rfb, #rgo, .rankbox, .rlist")) closePops(); });
 function placePop(pop, anchor) {
   const r = anchor.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left + scrollX, scrollX + innerWidth - pop.offsetWidth - 8)) + "px";
@@ -1759,7 +1760,13 @@ async function pageReplays(p) {
     <div class="footbar"><span id="rcount"></span><span class="pager" id="rpager"></span></div>`;
   view().querySelectorAll(".fb-chip").forEach(b => b.addEventListener("click", () => set(chips[+b.dataset.i][1])));
   $("#rfb").addEventListener("click", () => openMoreFilters(f, set));
-  const run = () => set({ name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name });
+  // Search with "More filters" still open applies the panel too: a rank picked there and then
+  // Search (not Apply) used to be thrown away with the panel, and the same search ran again.
+  const run = () => {
+    const typed = { name: $("#rpn") ? $("#rpn").value.trim() : f.name, opponent_name: $("#ron") ? $("#ron").value.trim() : f.opponent_name };
+    if (openPop && openPop.classList.contains("morepop") && openPop.applyFilters) return openPop.applyFilters(typed);
+    set(typed);
+  };
   $("#rgo").addEventListener("click", run);
   [["rpn", "player", "pname", "name"], ["ron", "opponent", "oname", "opponent_name"]].forEach(([id, key, nameKey, typedKey]) => {
     const box = $("#" + id);
@@ -1918,14 +1925,15 @@ function openMoreFilters(f, set) {
   bindRankPick("mfl1", v => { lv.a = v; showRank("mfl1", v); });
   bindRankPick("mfl2", v => { lv.b = v; showRank("mfl2", v); });
   const val = id => $("#" + id).value.trim();
-  const apply = () => {
+  const apply = (extra) => {
     const ok = ["mfd1", "mfd2", "mfu1", "mfu2"].every(id => !val(id) || isDate(val(id)));
     if (!ok) return;
     closePops();
-    set({ winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
+    set({ ...(extra || {}), winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
       uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") });
   };
-  $("#mfgo").addEventListener("click", apply);
+  $("#mfgo").addEventListener("click", () => apply());
+  pop.applyFilters = apply;
   $("#mfreset").addEventListener("click", () => {
     pop.querySelectorAll("select").forEach(s => { s.value = ""; });
     pop.querySelectorAll('input[type="date"], #mfu').forEach(i => { i.value = ""; });

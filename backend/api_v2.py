@@ -171,8 +171,10 @@ def replays():
       name=<text>                 a player whose name contains this (any name the account used)
       result=win|loss             the searched side won / lost (needs a player, name or character)
       winner=1|2                  side that won
-      min_level, max_level        the searched side's level (with no player, name or character: both sides)
-      opponent_min_level, opponent_max_level   the other side's level
+      min_level, max_level        the searched side's level (with no player, name or character: one
+                                  of the two players)
+      opponent_min_level, opponent_max_level   the other side's level (with no player, name or
+                                  character: the other player; both given = both players)
       from, to                    match date (local time of the recorder)
       uploaded_from, uploaded_to  upload date
       recorder=<steamid64>        who uploaded it
@@ -280,11 +282,22 @@ def replays():
         common.append("p2_toon = ?"); cv.append(p2c)
     if winner is not None:
         common.append("winner = ?"); cv.append(winner - 1)   # stored as 0 = side 1 won, 1 = side 2 won
-    if not sided:
-        if min_level is not None:
-            common.append("p1_level >= ? AND p2_level >= ?"); cv += [min_level, min_level]
-        if max_level is not None:
-            common.append("p1_level <= ? AND p2_level <= ?"); cv += [max_level, max_level]
+    # With no player, name or character the two sides are not told apart: min/max_level is "one
+    # of the players" and opponent_min/max_level "the other one", either way round. (Until 9.0.1
+    # min_level asked both sides and opponent_* was ignored: "the right side at Ruler or more"
+    # listed everything, and "the left side" only Ruler against Ruler.)
+    if not sided and any(x is not None for x in (min_level, max_level, opp_min_level, opp_max_level)):
+        assign = []
+        for me in (1, 2):
+            other = 3 - me
+            w = []
+            for col, lo, hi in ((me, min_level, max_level), (other, opp_min_level, opp_max_level)):
+                if lo is not None:
+                    w.append(f"p{col}_level >= ?"); cv.append(lo)
+                if hi is not None:
+                    w.append(f"p{col}_level <= ?"); cv.append(hi)
+            assign.append("(" + " AND ".join(w) + ")")
+        common.append("(" + " OR ".join(assign) + ")")
     for col, lo, hi in (("datetime_", date_from, date_to), ("upload_datetime_", up_from, up_to)):
         if lo is not None:
             common.append(f"{col} >= ?"); cv.append(lo)

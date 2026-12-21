@@ -18,7 +18,7 @@
 #      once for its header (stage, colours, rules...) and its exact match time
 #   7  migrations 010 and 012 in full (opponents, rivalries, match-setting favourites)
 #   8  tools/rebuild_time_summaries.sql (everything counted by match time, incl. 011's table)
-#   9  migration 014 (indexes for the rarer filters)
+#   9  migrations 014 and 015 (indexes for the rarer filters and the other side's rank)
 #  10  new website (frontend) + frontend restart
 #  11  checks against the local endpoints, and the rollback commands
 #
@@ -207,7 +207,7 @@ say "   1 backup (database + code)               2 migrations 006 007 008 009 01
 say "   3 backfill_utc.py                        4 summary tables of 010 011 012 (empty)"
 say "   5 new backend + restart                  6 backfill_header.py --times (header + exact times)"
 say "   7 migrations 010 012 (fills)             8 rebuild_time_summaries.sql"
-say "   9 migration 014                         10 new website + restart        11 checks"
+say "   9 migrations 014 015                    10 new website + restart        11 checks"
 if [ $DRY = 0 ] && [ $YES = 0 ]; then
   read -r -p "Run every pending step now? [y/N] " a </dev/tty
   [[ "$a" =~ ^[Yy] ]] || { say "Nothing changed."; exit 0; }
@@ -227,7 +227,7 @@ A) The old code only (seconds; enough in almost every case: the old code works w
    (the old code's /get_replays then shows the UTC match times, not the recorder's clock, until B)
 
 B) Also the database schema, keeping every upload since (after A; online, minutes):
-   cd $SRC/migrations && for f in undo_014 undo_013 undo_012 undo_011 undo_010 undo_009 undo_008 undo_006; do $MYSQL $DB < \$f.sql || break; done
+   cd $SRC/migrations && for f in undo_015 undo_014 undo_013 undo_012 undo_011 undo_010 undo_009 undo_008 undo_006; do $MYSQL $DB < \$f.sql || break; done
 
 C) Everything exactly as before the deploy (after A and B; uploads since the backup are lost):
    gunzip -c $DUMPFILE | $MYSQL $DB
@@ -339,6 +339,12 @@ s_014() {
   run_sql 014_rule_indexes "$SRC/migrations/014_rule_indexes.sql"
 }
 
+d_015() { has_index replay_metadata idx_levels2; }
+s_015() {
+  if [ "$1" = describe ]; then say "   $MYSQL $DB < migrations/015_level_index.sql   (one index online, about a minute)"; return; fi
+  run_sql 015_level_index "$SRC/migrations/015_level_index.sql"
+}
+
 same() { cmp -s "$1" "$2"; }
 d_backend() {
   local f; for f in $NEW_BACKEND; do same "$SRC/backend/$f" "$APP/backend/$f" || return 1; done
@@ -369,6 +375,7 @@ step times    "6  Header columns + exact match times"            "~30-45 min"   
 step fills    "7  Opponents, rivalries, favourites (010, 012)"   "~10-20 min"        -         s_fills
 step rebuild  "8  Summaries by match time"                       "1-7 min"           -         s_rebuild
 step m014     "9  Rule indexes (014)"                            "a few minutes"     d_014     s_014
+step m015     "9b Other side's rank index (015)"                 "about a minute"    d_015     s_015
 step frontend "10 New website"                                   "seconds"           d_frontend s_frontend nomark
 
 # ---- 11. checks ------------------------------------------------------------------------------
