@@ -89,14 +89,18 @@ has_index() { [ "$(q "SELECT COUNT(*) FROM information_schema.statistics WHERE t
 # Every SQL file runs with no statement time limit and READ COMMITTED (reading the replay table
 # takes no row locks, so uploads keep going); a lock wait (an upload or the website holding the
 # table) is retried, anything else stops the script.
-PRE="SET SESSION max_statement_time = 0; SET SESSION lock_wait_timeout = 30; SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;"
+# innodb_snapshot_isolation (MariaDB 11.6+, ON by default) aborts a long INSERT ... SELECT with
+# error 1020 "Record has changed since last read" when a live upload updates the same summary
+# table meanwhile (the new backend is already running by then). Off for this session only, as
+# before 11.6; the fill's ON DUPLICATE KEY UPDATE writes whole counts, so nothing is lost.
+PRE="SET SESSION max_statement_time = 0; SET SESSION lock_wait_timeout = 30; SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; SET SESSION innodb_snapshot_isolation = OFF;"
 run_sql() {   # run_sql <label> <file or - for stdin text in $SQLTEXT>
   local label=$1 f=$2 n=0 err="$STATE/work/sql.err" t=$SECONDS
   while :; do
     if { echo "$PRE"; if [ "$f" = - ]; then printf '%s\n' "$SQLTEXT"; else cat "$f"; fi; } | sql 2> "$err"; then
       ok "$label in $(secs $((SECONDS - t)))"; return 0
     fi
-    if grep -qiE "lock wait timeout|deadlock" "$err" && [ $n -lt 5 ]; then
+    if grep -qiE "lock wait timeout|deadlock|record has changed since last read" "$err" && [ $n -lt 5 ]; then
       n=$((n + 1)); warn "$label: the table was busy, trying again in 20 s ($n/5)"; sleep 20; continue
     fi
     cat "$err"; die "$label failed"
