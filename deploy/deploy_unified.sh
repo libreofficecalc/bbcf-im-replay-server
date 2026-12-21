@@ -372,7 +372,10 @@ if [ $DRY = 1 ]; then
   say "   GET $URL/get_replays?page_size=1, /api/v2/capabilities, /api/v2/stats/overview, /api/v2/stats/rivalries,"
   say "       /api/v2/replays?limit=1 (has recorder_tz, stage), /api/v2/replays?limit=50&sort=uploaded,"
   say "       /api/v2/players/<busiest>/profile (200), /api/v2/players/<unknown> (404 player_not_found)"
-  say "   GET $FURL/ and $FURL/legacy/ and $FURL/api/v2/capabilities (through the website)"
+  say "   old routes: /get_replays?filename=<a replay> (datetime_ = the recorder's clock), /get_replays?p1_steamid64=<busiest>,"
+  say "       /download/<that replay>, /upload (405 to a GET)"
+  say "   GET $FURL/ and $FURL/legacy/ and $FURL/api/v2/capabilities (through the website), $FURL/_dash-dependencies,"
+  say "       $FURL/download/<that replay>"
   echo; say "${G}${B}Dry run finished.${N} Nothing was changed. Run without --dry-run to deploy."
   exit 0
 fi
@@ -386,6 +389,16 @@ check() {   # check <url> <expected status> [text the answer must contain]
 BUSY=$(q "SELECT steamid64 FROM players ORDER BY replays DESC LIMIT 1")
 UNKNOWN=$(q "SELECT COALESCE(MAX(steamid64), 76561197960265728) + 1 FROM players")
 check "$URL/get_replays?page_size=1" 200
+# the old routes third-party sites read: the same answers as before the deploy (tests/compat_old_routes.py)
+OLDROW=$(q "SELECT filename FROM replay_metadata WHERE datetime_recorder IS NOT NULL ORDER BY upload_datetime_ DESC LIMIT 1 OFFSET 100")
+if [ -n "$OLDROW" ]; then
+  # datetime_ is still the recorder's clock there, as jsonify writes it
+  OLDCLOCK=$(q "SELECT DATE_FORMAT(datetime_recorder, '%a, %d %b %Y %H:%i:%s GMT') FROM replay_metadata WHERE filename = '$OLDROW'")
+  check "$URL/get_replays?filename=$OLDROW" 200 "\"datetime_\":\"$OLDCLOCK\""
+  check "$URL/download/$OLDROW" 200
+fi
+check "$URL/get_replays?p1_steamid64=$BUSY&page_size=5" 200 '"results"'
+check "$URL/upload" 405
 check "$URL/api/v2/capabilities" 200 tastes
 check "$URL/api/v2/stats/overview" 200
 check "$URL/api/v2/stats/rivalries" 200
@@ -398,6 +411,8 @@ check "$URL/api/v2/players/$UNKNOWN/profile" 404 player_not_found
 if [ $FRONT_OK = 1 ]; then
   check "$FURL/" 200 "<html"
   check "$FURL/legacy/" 200
+  check "$FURL/_dash-dependencies" 200 query-results   # the old page's data calls at their old address
+  [ -z "$OLDROW" ] || check "$FURL/download/$OLDROW" 200
   check "$FURL/app.js" 200 ignoreColour1
   check "$FURL/api/v2/capabilities" 200 player_profile
 fi
