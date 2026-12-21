@@ -168,7 +168,7 @@ curl -s -o /dev/null --max-time 10 "$FURL/" || { FRONT_OK=0; warn "the website d
 PY=$(pick_python)
 (cd "$APP/backend" && $PY -c "import mariadb, credentials.config" 2>/dev/null) \
   || die "'$PY' cannot import mariadb and the app's credentials/config.py (set PYTHON=/path/to/the/backend's/python3)"
-UPLOADS=$(cd "$APP/backend" && $PY -c "from credentials.config import Config; print(Config.UPLOAD_FOLDER)")
+UPLOADS=$(cd "$APP/backend" && $PY -c "import os; from credentials.config import Config; print(os.path.abspath(Config.UPLOAD_FOLDER))")   # relative to backend/ on the server
 [ -d "$UPLOADS" ] || die "the upload folder from credentials/config.py ($UPLOADS) is not a folder"
 DATADIR=$(q "SELECT @@datadir")
 ROWS=$(q "SELECT COUNT(*) FROM replay_metadata")
