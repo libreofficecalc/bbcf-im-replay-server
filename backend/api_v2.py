@@ -318,6 +318,19 @@ def replays():
     # the whole table by date hoping to meet a player's rows soon: 10 s instead of 10 ms).
     def index_for(me):
         if me is None:
+            # No side to start from. Left to itself the planner walks the date index hoping to
+            # meet matches soon, which reads the whole table for a rare combination (a Ruler on
+            # one stage: 73 of 1.6 M, over the 5 s limit). A high rank (Leader and up, a few
+            # percent of replays) or a stage (well under 1%) is a short index range instead, and
+            # sorting what it finds costs little. So is local versus (netplay=0, under 1%).
+            if stage is not None:
+                return "FORCE INDEX (idx_stage)"   # migration 016
+            if netplay == 0:
+                return "FORCE INDEX (idx_netplay_stage)"
+            if (min_level or 0) >= 36:
+                return "FORCE INDEX (idx_levels)"
+            if (opp_min_level or 0) >= 36:
+                return "FORCE INDEX (idx_levels2)"
             return ""
         other = 2 if me == 1 else 1
         by_date = sort_col == "datetime_"
