@@ -220,6 +220,7 @@ Rollback of the unified deploy (commit $COMMIT), written $(date '+%F %T').
 A) The old code only (seconds; enough in almost every case: the old code works with the new
    columns and tables in place):
    tar -xzf $CODETAR -C $APP${NO_WEBSITE_BEFORE:+ && rm -f $APP/frontend/website.py} && $SYSTEMCTL restart $BACKEND_UNIT $FRONTEND_UNIT
+   (the old code's /get_replays then shows the UTC match times, not the recorder's clock, until B)
 
 B) Also the database schema, keeping every upload since (after A; online, minutes):
    cd $SRC/migrations && for f in undo_014 undo_013 undo_012 undo_011 undo_010 undo_009 undo_008 undo_006; do $MYSQL $DB < \$f.sql || break; done

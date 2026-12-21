@@ -72,6 +72,15 @@ It backs up the whole database first, skips what is already done, stops at the f
 writes the rollback commands to `/root/replay-server-unified/ROLLBACK.txt`. The sections below
 stay as the reference for what each step does.
 
+What third-party sites read keeps answering as before: `tests/compat_old_routes.py` asks the
+server before and after the deploy the same 71 questions (`/get_replays` with every filter,
+`/download`, `/upload`, the first stage's `/api/v2`, the old page's addresses) and compares the
+answers. `/get_replays` and the old page still give `datetime_` as the recorder's clock (the
+column itself is UTC from 006 on); the old page's data calls also answer at the root. What
+differs, on purpose: the root is the new website, unknown paths there are a 404, `/api/v2` times
+are UTC (with `recorder_tz`), `/api/v2/players/<id>/history` is one point a day, and error bodies
+(404 player, 500 database error) are JSON instead of Flask's HTML page, with the same status.
+
 ## Second stage: UTC match times and the new website (not deployed yet)
 
 Everything after the first stage (`upgrade.sh`) is in this repository but not on the server: match

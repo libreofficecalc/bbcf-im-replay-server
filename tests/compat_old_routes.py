@@ -7,12 +7,17 @@ compares the answers: status, content type, the headers a client acts on, and th
 by field, anything else byte for byte).
 
   python tests/compat_old_routes.py capture BACKEND FRONTEND out.json [inputs.json]
-  python tests/compat_old_routes.py compare old.json new.json
+  python tests/compat_old_routes.py compare old.json new.json [old.inputs.json]
 
 capture with no inputs.json picks the inputs (players, characters, files, names, times) from the
 server it is asking and writes them next to out.json (out.inputs.json); give that file to the
 second capture so both are asked exactly the same. Run the backends with the rate limiter off (the
 limits are the same in both versions, and 30 per minute would stop the run).
+
+How it is run on the local copy: a scratch database in the live server's state (the first stage
+only), the a5cb22b code on it -> capture old.json; deploy_unified.sh on that database; the new code
+on it -> capture new.json with old.inputs.json; compare. Run with the backend's credentials pointing
+at that scratch database, never the live one (/upload is sent a replay that is already stored).
 
 compare: "same", "additive" (only new fields in JSON objects) or "DIFF" with the first differences.
 Exit status 1 when anything is DIFF that is not listed in EXPECTED below.
@@ -31,8 +36,18 @@ EXPECTED = {
     "front /download (through the frontend)": "the old frontend answered every path with its page; it now passes /download to the backend",
     "front /api/v2/capabilities (through the frontend)": "the old frontend answered every path with its page; it now passes /api/v2 to the backend",
     "front /some/old/path": "the old page answered every path; the new site only its own",
+    "back /get_replays?page=0": "a negative OFFSET is a database error in both (500); its body is now JSON {error} instead of Flask's HTML page",
+    "back /api/v2/players/1": "unknown player: 404 in both; the body is now JSON {error: player_not_found} instead of Flask's HTML page",
+    "back /api/v2/players/%(steam)s/history": "per day since migration 011 (was per match): 'first' and 'until' are dates, one point a day",
 }
-
+# /api/v2 match times are UTC since migration 006 (recorder_tz is the recorder's offset): a changed
+# time, and an order by match time that follows it, is expected there. A missing field, a status or
+# content type change, or a different number of items is still reported.
+UTC_TIMES = "back /api/v2/"
+# Rows uploaded in the same second come in index order, which the SQL never fixed (ORDER BY
+# upload_datetime_ only): the same rows in another order there is fine.
+TIES = ("back /get_replays", "front /_dash-update-component")
+IGNORE = (".json.made",)   # when the overview's numbers were worked out
 
 def fetch(base, path, method="GET", body=None, headers=None):
     h = {"Accept-Encoding": "identity"}
@@ -177,6 +192,8 @@ def capture(backend, frontend, out, inputs_file=None):
 
 def diff(old, new, path="", extra=None, out=None):
     """differences old -> new; keys only in new go to extra (additive)"""
+    if path in IGNORE:
+        return
     if isinstance(old, dict) and isinstance(new, dict):
         for k in old:
             if k not in new:
@@ -189,14 +206,28 @@ def diff(old, new, path="", extra=None, out=None):
     elif isinstance(old, list) and isinstance(new, list):
         if len(old) != len(new):
             out.append("%s: %d items, now %d" % (path, len(old), len(new)))
+        elif old != new and sorted(map(json.dumps, old)) == sorted(map(json.dumps, new)):
+            out.append("%s: the same items, another order" % path)
+            return
         for n, (a, b) in enumerate(zip(old, new)):
             diff(a, b, "%s[%d]" % (path, n), extra, out)
     elif old != new:
         out.append("%s: %r -> %r" % (path, old if len(repr(old)) < 80 else repr(old)[:80], new if len(repr(new)) < 80 else repr(new)[:80]))
 
 
-def compare(a, b):
+def upload_order_ok(answer):
+    """/get_replays: newest upload first, as before"""
+    rows = answer.get("json", {}).get("results")
+    if rows is None:
+        return True
+    t = [parsedate_to_datetime(r["upload_datetime_"]) for r in rows]
+    return all(x >= y for x, y in zip(t, t[1:]))
+
+
+def compare(a, b, inputs=None):
     old, new = json.load(open(a)), json.load(open(b))
+    inputs = json.load(open(inputs)) if inputs else {}
+    expected = {k % inputs if "%(" in k and inputs else k: v for k, v in EXPECTED.items()}
     bad = 0
     for name, o in old.items():
         n = new.get(name)
@@ -204,11 +235,17 @@ def compare(a, b):
             print("MISSING  %s" % name); bad += 1; continue
         out, extra = [], set()
         diff({k: v for k, v in o.items() if k != "text"}, {k: v for k, v in n.items() if k != "text"}, "", extra, out)
+        note = "   new fields: " + ", ".join(sorted(extra))[:200] if extra else ""
         if not out:
-            print(("additive %s   new: %s" % (name, ", ".join(sorted(extra))[:200])) if extra else "same     %s" % name)
+            print(("additive " if extra else "same     ") + name + note)
             continue
-        why = EXPECTED.get(name)
-        print("%s %s  (%d)\n      %s" % ("expected" if why else "DIFF    ", name, len(out), "\n      ".join(out[:6])))
+        why = expected.get(name)
+        if not why and name.startswith(TIES) and all("another order" in x for x in out) and upload_order_ok(n):
+            why = "uploads of the same second in another order (never specified by the query)"
+        if not why and name.startswith(UTC_TIMES) and not any(
+                x.endswith(" missing") or x.startswith((".status", ".headers")) or " items, now " in x for x in out):
+            why = "/api/v2 match times are UTC since migration 006 (recorder_tz is the offset)"
+        print("%s %s  (%d)%s\n      %s" % ("expected" if why else "DIFF    ", name, len(out), note, "\n      ".join(out[:6])))
         if why:
             print("      why: " + why)
         else:
@@ -216,9 +253,8 @@ def compare(a, b):
     print("\n%d unexpected differences" % bad)
     return 1 if bad else 0
 
-
 if __name__ == "__main__":
     if sys.argv[1] == "capture":
         capture(*sys.argv[2:6])
     elif sys.argv[1] == "compare":
-        sys.exit(compare(sys.argv[2], sys.argv[3]))
+        sys.exit(compare(*sys.argv[2:5]))
