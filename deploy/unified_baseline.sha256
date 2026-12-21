@@ -16,3 +16,6 @@ e7615c0c98da88a1ff47c829eb1703516e6e0ddf992e23df8272c792e06cb3f9 backend/app.py
 3d0cd5aeca027cc301a56ecf49df21336d46088476f5ee65087c65b50229ad24 backend/models.py
 216c12dffe9ee32e656efccf568d88bc6be1fa7e8d587b3a728c347034b28e73 backend/stats.py
 70da072c3883f795cfcdfe22cc98d1aac9e9835353171c4db0bafbba38b0e124 frontend/alt_front.py
+# 9.0.1 deploys (2026-12-21, b3c4a08 and a897d8c), replaced by whatever comes next.
+bc1b6e669f19f83f1fec51ee9fbefd11bcb1f5a46cadcfe2b90711a27fbc54ff backend/api_v2.py
+da78887234201d9bd089fc7cae72006d7d2f30876efe90c29e35123019f1d6ec backend/api_v2.py
