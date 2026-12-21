@@ -27,6 +27,17 @@ front = app.server
 import website  # noqa: E402  (frontend/website.py, next to this file)
 website.install(front)
 
+
+def _old_root(name):
+    # looked up when asked: Dash adds its own routes under /legacy/
+    return lambda: front.view_functions["/legacy/" + name]()
+
+
+# The page's data calls at their old address (the root), for scripts that called them there and
+# for a page left open from before the move: the same answers as under /legacy/.
+for _name, _methods in (("_dash-layout", ["GET"]), ("_dash-dependencies", ["GET"]),
+                        ("_dash-update-component", ["POST"])):
+    front.add_url_rule("/" + _name, endpoint="old-root" + _name, view_func=_old_root(_name), methods=_methods)
 WARNING_TEXT2 = "datetime_ is the local time where the replay was recorded. upload_datetime_ is the time in UTC-4 when the replay was uploaded."
 WARNING_TEXT = "Showing latest 50 replays by upload time"
 VIDEO_EXPLANATION_URL = "https://youtu.be/oVJ-JNeJBVo"
