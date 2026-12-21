@@ -339,9 +339,9 @@ s_014() {
   run_sql 014_rule_indexes "$SRC/migrations/014_rule_indexes.sql"
 }
 
-d_015() { has_index replay_metadata idx_levels2; }
+d_015() { has_index replay_metadata idx_levels2 && has_index replay_metadata idx_matchup_upload && has_index replay_metadata idx_round_time; }
 s_015() {
-  if [ "$1" = describe ]; then say "   $MYSQL $DB < migrations/015_level_index.sql   (one index online, about a minute)"; return; fi
+  if [ "$1" = describe ]; then say "   $MYSQL $DB < migrations/015_level_index.sql   (three indexes online, a few minutes)"; return; fi
   run_sql 015_level_index "$SRC/migrations/015_level_index.sql"
 }
 
@@ -375,7 +375,7 @@ step times    "6  Header columns + exact match times"            "~30-45 min"   
 step fills    "7  Opponents, rivalries, favourites (010, 012)"   "~10-20 min"        -         s_fills
 step rebuild  "8  Summaries by match time"                       "1-7 min"           -         s_rebuild
 step m014     "9  Rule indexes (014)"                            "a few minutes"     d_014     s_014
-step m015     "9b Other side's rank index (015)"                 "about a minute"    d_015     s_015
+step m015     "9b Search indexes (015)"                         "a few minutes"     d_015     s_015
 step frontend "10 New website"                                   "seconds"           d_frontend s_frontend nomark
 
 # ---- 11. checks ------------------------------------------------------------------------------

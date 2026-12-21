@@ -1796,10 +1796,11 @@ async function pageReplays(p) {
   if (f.winner) q.result = f.winner;
   if (f.min_level) q.min_level = f.min_level;
   if (f.opponent_min_level) q.opponent_min_level = f.opponent_min_level;
-  if (f.from) q.from = f.from;
-  if (f.to) q.to = f.to + " 23:59:59";
-  if (f.uploaded_from) q.uploaded_from = f.uploaded_from;
-  if (f.uploaded_to) q.uploaded_to = f.uploaded_to + " 23:59:59";
+  // The dates are the visitor's days, as the list shows them; the database's times are UTC.
+  if (f.from) q.from = utcBound(f.from, false);
+  if (f.to) q.to = utcBound(f.to, true);
+  if (f.uploaded_from) q.uploaded_from = utcBound(f.uploaded_from, false);
+  if (f.uploaded_to) q.uploaded_to = utcBound(f.uploaded_to, true);
   if (f.stage >= 0) q.stage = f.stage;
   if (f.netplay) q.netplay = f.netplay;
   if (f.rounds >= 0) q.rounds_to_win = f.rounds;
@@ -1928,9 +1929,12 @@ function openMoreFilters(f, set) {
   const apply = (extra) => {
     const ok = ["mfd1", "mfd2", "mfu1", "mfu2"].every(id => !val(id) || isDate(val(id)));
     if (!ok) return;
+    // Read the panel first: closePops removes it, and every val() after that threw (TypeError on
+    // a null element), so no More filters change ever reached the search before 9.0.1.
+    const ch = { ...(extra || {}), winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
+      uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") };
     closePops();
-    set({ ...(extra || {}), winner: val("mfw"), netplay: val("mfn"), min_level: lv.a || "", opponent_min_level: lv.b || "", from: val("mfd1"), to: val("mfd2"),
-      uploaded_from: val("mfu1"), uploaded_to: val("mfu2"), stage: val("mfs"), stylish: val("mfy"), rounds: val("mfr"), round_time: val("mft"), recorder: val("mfu") });
+    set(ch);
   };
   $("#mfgo").addEventListener("click", () => apply());
   pop.applyFilters = apply;
@@ -1945,6 +1949,13 @@ function openMoreFilters(f, set) {
 // Match times: datetime_ is UTC once the server knows the recorder's offset (recorder_tz); with it
 // NULL it is the recorder's own clock. Rows from before the UTC change (no recorder_tz at all):
 // the offset is estimated from the upload time, as the server does.
+// A day of the visitor's (YYYY-MM-DD) as the UTC time it starts or ends at, for the API's
+// from/to: "played on 1 March" then lists what the rows show as 1 March, wherever the visitor is.
+function utcBound(day, end) {
+  const [y, m, d] = day.split("-").map(Number);
+  const t = end ? new Date(y, m - 1, d, 23, 59, 59) : new Date(y, m - 1, d, 0, 0, 0);
+  return t.toISOString().slice(0, 19).replace("T", " ");
+}
 function matchWhen(r) {
   let t = parseUtc(r.datetime_);
   if (t == null) return { d: "-", t: "", tip: "" };

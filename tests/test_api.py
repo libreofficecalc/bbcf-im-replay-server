@@ -89,13 +89,12 @@ def ref_query(f):
         if 'p2_character' in f and r['p2_toon'] != f['p2_character']: continue
         if 'winner' in f and r['winner'] != f['winner'] - 1: continue
         if not sided:
-            # one player within min/max_level and the other within opponent_min/max_level, either way round
-            def fits(lv, lo, hi):
-                return (lo is None and hi is None) or (lv is not None and (lo is None or lv >= lo) and (hi is None or lv <= hi))
-            a, b = r['p1_level'], r['p2_level']
-            mine = (f.get('min_level'), f.get('max_level'))
-            theirs = (f.get('opponent_min_level'), f.get('opponent_max_level'))
-            if not ((fits(a, *mine) and fits(b, *theirs)) or (fits(b, *mine) and fits(a, *theirs))): continue
+            # side 1 within min/max_level, side 2 within opponent_min/max_level (the list's left and right)
+            bad = False
+            for key, col in (('min_level', 1), ('max_level', 1), ('opponent_min_level', 2), ('opponent_max_level', 2)):
+                lv = r['p%d_level' % col]
+                if key in f and (lv is None or (lv < f[key] if 'min' in key else lv > f[key])): bad = True
+            if bad: continue
         if 'from' in f and (r['datetime_'] is None or r['datetime_'] < f['from']): continue
         if 'to' in f and (r['datetime_'] is None or r['datetime_'] > f['to']): continue
         if 'recorder' in f and r['recorder_steamid64'] != f['recorder']: continue

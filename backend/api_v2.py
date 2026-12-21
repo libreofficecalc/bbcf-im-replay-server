@@ -171,10 +171,9 @@ def replays():
       name=<text>                 a player whose name contains this (any name the account used)
       result=win|loss             the searched side won / lost (needs a player, name or character)
       winner=1|2                  side that won
-      min_level, max_level        the searched side's level (with no player, name or character: one
-                                  of the two players)
+      min_level, max_level        the searched side's level (with no player, name or character: side 1)
       opponent_min_level, opponent_max_level   the other side's level (with no player, name or
-                                  character: the other player; both given = both players)
+                                  character: side 2)
       from, to                    match date (local time of the recorder)
       uploaded_from, uploaded_to  upload date
       recorder=<steamid64>        who uploaded it
@@ -184,7 +183,7 @@ def replays():
       netplay=0|1                 1 online, 0 local versus on one PC
       round_time=<0-99>           the round timer in seconds (99 the usual, 0 no timer)
       stylish=0|1                 the searched side played with Stylish controls (1) or not (0);
-                                  with no player, name or character: 1 either side did, 0 neither
+                                  with no player, name or character: side 1
     Order: sort=newest|oldest (match date) or uploaded (newest upload first). Pages: limit (max
     500), then cursor=<next_cursor of the previous page>. count=1 adds the number of matches
     (up to 10000, then count_capped)."""
@@ -282,22 +281,16 @@ def replays():
         common.append("p2_toon = ?"); cv.append(p2c)
     if winner is not None:
         common.append("winner = ?"); cv.append(winner - 1)   # stored as 0 = side 1 won, 1 = side 2 won
-    # With no player, name or character the two sides are not told apart: min/max_level is "one
-    # of the players" and opponent_min/max_level "the other one", either way round. (Until 9.0.1
-    # min_level asked both sides and opponent_* was ignored: "the right side at Ruler or more"
-    # listed everything, and "the left side" only Ruler against Ruler.)
-    if not sided and any(x is not None for x in (min_level, max_level, opp_min_level, opp_max_level)):
-        assign = []
-        for me in (1, 2):
-            other = 3 - me
-            w = []
-            for col, lo, hi in ((me, min_level, max_level), (other, opp_min_level, opp_max_level)):
-                if lo is not None:
-                    w.append(f"p{col}_level >= ?"); cv.append(lo)
-                if hi is not None:
-                    w.append(f"p{col}_level <= ?"); cv.append(hi)
-            assign.append("(" + " AND ".join(w) + ")")
-        common.append("(" + " OR ".join(assign) + ")")
+    # With no player, name or character, "this side" is side 1 and "the other side" side 2: the
+    # sides the lists show (left, right) and the ones winner=1/2 means. (9.0 took min_level as
+    # both sides and ignored opponent_*; the first 9.0.1 draft as "either player", which listed a
+    # Ruler on the right under a "Left side: Ruler+" filter.)
+    if not sided:
+        for col, lo, hi in ((1, min_level, max_level), (2, opp_min_level, opp_max_level)):
+            if lo is not None:
+                common.append(f"p{col}_level >= ?"); cv.append(lo)
+            if hi is not None:
+                common.append(f"p{col}_level <= ?"); cv.append(hi)
     for col, lo, hi in (("datetime_", date_from, date_to), ("upload_datetime_", up_from, up_to)):
         if lo is not None:
             common.append(f"{col} >= ?"); cv.append(lo)
@@ -307,8 +300,8 @@ def replays():
         common.append("recorder_steamid64 = ?"); cv.append(recorder)
     elif recorder_ids is not None:
         common.append(f"recorder_steamid64 IN ({','.join('?' * len(recorder_ids))})"); cv += recorder_ids
-    if stylish is not None and not sided:
-        common.append("((p1_flags & 2) <> 0 OR (p2_flags & 2) <> 0)" if stylish else "(p1_flags & 2) = 0 AND (p2_flags & 2) = 0")
+    if stylish is not None and not sided:   # side 1, as the levels above
+        common.append("(p1_flags & 2) <> 0" if stylish else "(p1_flags & 2) = 0")
     for col, val in (("stage", stage), ("rounds_to_win", rounds_to_win), ("netplay", netplay), ("round_time", round_time)):
         if val is not None:
             common.append(f"{col} = ?"); cv.append(val)
@@ -334,8 +327,8 @@ def replays():
             name = f"idx_p{me}_player" if character is not None and by_date else f"idx_p{me}_steam_date"
         elif theirs:   # the other side names fewer accounts: start from them
             name = f"idx_p{other}_player" if opp_char is not None and by_date else f"idx_p{other}_steam_date"
-        elif character is not None and opp_char is not None and by_date:
-            name = "idx_matchup"
+        elif character is not None and opp_char is not None:
+            name = "idx_matchup" if by_date else "idx_matchup_upload"   # the second: migration 015
         elif character is not None:
             name = f"idx_p{me}_toon_date" if by_date else f"idx_p{me}_toon_upload"
         elif opp_char is not None:
