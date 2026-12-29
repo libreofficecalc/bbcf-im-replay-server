@@ -1,0 +1,7 @@
+[Unit]
+Description=BBCF IM replay server watchdog (one check)
+After=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bbcf-replay-watchdog.sh

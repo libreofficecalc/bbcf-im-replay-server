@@ -1,0 +1,32 @@
+#!/bin/bash
+# Start, stop or check the BBCF-IM replay services by hand.
+#   sudo bbcf-replay stop      stop both services and pause the watchdog (stays paused, even after a reboot)
+#   sudo bbcf-replay start     start both services and resume the watchdog
+#   sudo bbcf-replay restart   restart both services (the watchdog stays as it is)
+#   bbcf-replay status         services, watchdog, and whether each answers
+# A plain "systemctl stop bbcf-backend" is undone by the watchdog within 30 s: use "bbcf-replay stop".
+PAUSE=/etc/bbcf-replay-watchdog.paused
+UNITS="bbcf-backend.service bbcf-frontend.service"
+need_root() { [ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }; }
+case "${1:-status}" in
+	stop)
+		need_root
+		echo "paused by ${SUDO_USER:-root} on $(date -u '+%F %T') UTC" > "$PAUSE"
+		systemctl stop $UNITS
+		echo "Stopped. The watchdog is paused until: sudo bbcf-replay start" ;;
+	start)
+		need_root
+		rm -f "$PAUSE"
+		systemctl start $UNITS
+		echo "Started. The watchdog is on again." ;;
+	restart)
+		need_root
+		systemctl restart $UNITS
+		echo "Restarted." ;;
+	status)
+		for u in $UNITS; do printf '%-22s %s\n' "$u" "$(systemctl is-active $u)"; done
+		if [ -f "$PAUSE" ]; then echo "watchdog: PAUSED ($(cat "$PAUSE"))"; else echo "watchdog: on ($(systemctl is-active bbcf-replay-watchdog.timer) timer)"; fi
+		printf 'backend  answers: %s\n' "$(curl -s -o /dev/null -m 10 -w '%{http_code}' 'http://127.0.0.1:5000/api/v2/replays?limit=1')"
+		printf 'frontend answers: %s\n' "$(curl -s -o /dev/null -m 10 -w '%{http_code}' 'http://127.0.0.1:2000/')" ;;
+	*) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
