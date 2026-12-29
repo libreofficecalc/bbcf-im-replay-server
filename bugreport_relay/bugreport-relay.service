@@ -1,0 +1,72 @@
+[Unit]
+Description=BBCF-IM bug report relay (e-mails reports, stores nothing)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bugrelay
+Group=bugrelay
+# /opt/bugreport-relay and everything in it belong to root: the service can run the code but
+# never change it.
+WorkingDirectory=/opt/bugreport-relay
+# Settings that are not secret (MAIL_TO, SMTP_HOST, limits, ...). chmod 600, owned by root.
+EnvironmentFile=/etc/bugreport-relay.env
+# The secrets, one file each, chmod 600 root (README). systemd copies them to a private
+# directory only this service can read ($CREDENTIALS_DIRECTORY); they never appear in the
+# environment, so `systemctl show` and /proc/<pid>/environ do not leak them. If a file is
+# missing the unit does not start: delete these lines to keep the secrets in the env file.
+LoadCredential=smtp_password:/etc/bugreport-relay/smtp_password
+LoadCredential=ip_hash_salt:/etc/bugreport-relay/ip_hash_salt
+# Rate-limit state lives on tmpfs (/run/bugreport-relay) and is gone at restart or reboot
+# (which also clears the "mail login refused" stop).
+RuntimeDirectory=bugreport-relay
+RuntimeDirectoryMode=0700
+Environment=RELAY_STATE_DIR=/run/bugreport-relay
+# 2 sync workers with a 60 s timeout: a client that stalls mid-upload loses its worker after a
+# minute (the 2026-12-06 lesson: gthread never times a request out). Its own port, so it can
+# never hold up the replay backend. Loopback only: the internet reaches it through Caddy
+# (Caddyfile), which does TLS, caps the body and buffers slow uploads. No control socket:
+# nothing manages the relay at run time, and gunicorn's default path is in a home directory
+# this unit cannot write (it only logged an error at every start).
+ExecStart=/opt/bugreport-relay/venv/bin/gunicorn -w 2 --timeout 60 --graceful-timeout 10 \
+    --limit-request-line 4094 --no-control-socket -b 127.0.0.1:5090 relay:app
+Restart=on-failure
+RestartSec=5
+
+# Memory: measured 2026-12-26 with gunicorn, a 15.8 MB report (incompressible) and the
+# SMTP sink: one worker peaks at ~145 MB RSS (32 MB idle), so two reports at once plus the
+# master stay near 320 MB.
+MemoryMax=512M
+TasksMax=64
+
+# Hardening: the service needs outbound TCP (SMTP, IMAP, Discord), its loopback port and
+# /run/bugreport-relay, and nothing else on the box.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/bugreport-relay
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

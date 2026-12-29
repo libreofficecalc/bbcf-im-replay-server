@@ -1,0 +1,10 @@
+[Unit]
+Description=BBCF IM replay server watchdog every 30 s
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

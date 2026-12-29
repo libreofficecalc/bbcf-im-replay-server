@@ -1,0 +1,61 @@
+# /etc/caddy/Caddyfile - Caddy in front of the bug report relay.
+#
+# Caddy gets and renews a Let's Encrypt certificate by itself for the name below (port 80
+# must be reachable from the internet for that, and 443 for the reports). gunicorn listens on
+# 127.0.0.1:5090 only; nothing but Caddy can reach it.
+#
+# Replace reports.example.duckdns.org with the real name (README, "A domain name").
+
+{
+	servers {
+		timeouts {
+			read_header 10s
+			# a 16 MB report on a 1 Mbit/s uplink takes ~2 min
+			read_body 180s
+			write 60s
+			idle 60s
+		}
+	}
+}
+
+(relay) {
+	# Only the relay's two routes exist here; everything else is a 404 from Caddy itself.
+	@relay path /api/v1/bugreport /api/v1/bugreport/health
+	handle @relay {
+		request_body {
+			max_size 17MB
+		}
+		reverse_proxy 127.0.0.1:5090 {
+			# The address Caddy saw replaces whatever the client sent; relay.py believes the
+			# header only from 127.0.0.1 and reads its last value.
+			header_up X-Forwarded-For {remote_host}
+			# Caddy buffers the whole body before handing it over, so a slow upload holds
+			# Caddy (cheap) and not one of the two gunicorn workers. (Caddy before 2.7, e.g. 2.6
+			# in Debian 12 / Ubuntu 24.04: "buffer_requests" and "max_buffer_size 17MB" instead;
+			# install.sh switches it.)
+			request_buffers 17MB
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 90s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+reports.example.duckdns.org {
+	import relay
+}
+
+# Fallback while there is no domain name yet: plain HTTP on 5090, on the server's own
+# non-loopback address (gunicorn holds 127.0.0.1:5090, so Caddy must bind the other address;
+# `ip -4 addr` shows it - behind a home router it is the LAN address). Uncomment, put the
+# address in, open 5090/tcp, and remove it again once the domain works: without TLS the
+# reports cross the internet readable by anyone on the path.
+#
+# http://:5090 {
+# 	bind 192.0.2.10
+# 	import relay
+# }
