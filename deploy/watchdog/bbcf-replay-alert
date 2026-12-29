@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""E-mail one watchdog alert:  bbcf-replay-alert "<subject>" "<body>"
+
+Uses the bug report relay's own mail account and settings (/etc/bugreport-relay.env and
+/etc/bugreport-relay/smtp_password, root only), then deletes the sent copy from the sender
+account like the relay does. Also posts to DISCORD_WEBHOOK_URL when the relay has one.
+Exit 0 sent, 1 not sent (the reason is printed)."""
+import email.message, email.utils, imaplib, json, os, smtplib, ssl, sys, time, urllib.request
+
+ENV = "/etc/bugreport-relay.env"
+PW = "/etc/bugreport-relay/smtp_password"
+
+
+def settings():
+    env = {}
+    with open(ENV, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    with open(PW, encoding="utf-8") as f:
+        env["_password"] = f.read().strip()
+    return env
+
+
+def purge(env, msgid):
+    """Deletes the sent copy (Sent, then Trash). Never fails the alert."""
+    if env.get("IMAP_PURGE", "1") != "1" or not env.get("SMTP_USER"):
+        return
+    time.sleep(5)   # Gmail files the Sent copy a moment later
+    try:
+        M = imaplib.IMAP4_SSL(env.get("IMAP_HOST", "imap.gmail.com"), int(env.get("IMAP_PORT", 993)),
+                              ssl_context=ssl.create_default_context(), timeout=20)
+        M.login(env["SMTP_USER"], env["_password"])
+        for folder in ('"[Gmail]/Sent Mail"', '"[Gmail]/Trash"'):
+            if M.select(folder)[0] != "OK":
+                continue
+            typ, data = M.uid("SEARCH", None, "HEADER", "Message-ID", msgid)
+            uids = data[0].split() if typ == "OK" and data and data[0] else []
+            for uid in uids:
+                if folder.startswith('"[Gmail]/Sent'):
+                    M.uid("COPY", uid, '"[Gmail]/Trash"')
+                M.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+            if uids:
+                M.expunge()
+        M.logout()
+    except Exception as e:
+        print("sent, but the sent copy was not deleted: %s" % type(e).__name__)
+
+
+def main():
+    if len(sys.argv) != 3:
+        print(__doc__.splitlines()[0]); return 2
+    subject, body = sys.argv[1], sys.argv[2]
+    try:
+        env = settings()
+    except OSError as e:
+        print("no relay settings to send with (%s)" % e); return 1
+    sender = env.get("MAIL_FROM") or env.get("SMTP_USER")
+    m = email.message.EmailMessage()
+    m["From"] = sender
+    m["To"] = env["MAIL_TO"]
+    m["Subject"] = "[replay server] " + subject
+    m["Date"] = email.utils.formatdate(localtime=False)
+    msgid = email.utils.make_msgid(domain="bbcf-replay-watchdog")
+    m["Message-ID"] = msgid
+    m.set_content(body + "\n\n-- the replay server's watchdog (journalctl -u bbcf-replay-watchdog)\n")
+    host, port = env.get("SMTP_HOST", "smtp.gmail.com"), int(env.get("SMTP_PORT", 587))
+    security = env.get("SMTP_SECURITY", "starttls").lower()
+    try:
+        if security == "ssl":
+            s = smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context())
+        else:
+            s = smtplib.SMTP(host, port, timeout=30)
+            if security == "starttls":
+                s.starttls(context=ssl.create_default_context())
+        if env.get("SMTP_USER"):
+            s.login(env["SMTP_USER"], env["_password"])
+        s.send_message(m)
+        s.quit()
+    except Exception as e:
+        print("not sent: %s" % type(e).__name__); return 1
+    hook = env.get("DISCORD_WEBHOOK_URL")
+    if hook:
+        try:
+            req = urllib.request.Request(hook, data=json.dumps({"content": "Replay server: " + subject,
+                "allowed_mentions": {"parse": []}}).encode(), headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=15).close()
+        except Exception as e:
+            print("discord ping failed: %s" % type(e).__name__)
+    purge(env, msgid)
+    print("sent")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

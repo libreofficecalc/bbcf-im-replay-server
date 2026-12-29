@@ -7,6 +7,18 @@ Brings the replay services back on its own when they stop or stop answering.
   It starts a stopped service at once, and restarts one that fails 3 checks in a row (about 90 s).
   The checks ask the same URLs the mod asks.
 - `bbcf-replay` → `/usr/local/sbin/` (755): start or stop the services by hand.
+- `bbcf-replay-alert` → `/usr/local/sbin/` (755): e-mails an alert with the bug report relay's
+  mail account and settings (`/etc/bugreport-relay.env`, `/etc/bugreport-relay/smtp_password`),
+  then deletes the sent copy, like the relay. Posts to the relay's Discord webhook too, if set.
+
+## Alerts
+
+One mail per problem:
+- the watchdog started or restarted a service and it answers again: one mail on the next check;
+- still not answering 5 minutes after it started: "STILL DOWN", then "back up" when it recovers.
+
+Problem mails go out at most once an hour. A single failed check that goes away by itself sends
+nothing. Nothing is sent while the watchdog is paused. Test: `sudo bbcf-replay-alert "test" "test"`.
 
 ## Stopping the services by hand
 
@@ -25,7 +37,7 @@ Why: on 2026-12-29 an automatic security update restarted MariaDB. The services 
 
 Install:
 
-    sudo install -m 755 bbcf-replay-watchdog.sh bbcf-replay /usr/local/sbin/
+    sudo install -m 755 bbcf-replay-watchdog.sh bbcf-replay bbcf-replay-alert /usr/local/sbin/
     sudo install -m 644 bbcf-replay-watchdog.service bbcf-replay-watchdog.timer /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now bbcf-replay-watchdog.timer
 
